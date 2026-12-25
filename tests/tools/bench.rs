@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,15 +17,11 @@ impl Bench {
     pub fn new(name: &str) -> Bench {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("ws/os/tools")).unwrap();
+        fs::create_dir_all(dir.join("ws")).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
-        fs::write(dir.join("ws/bootstrap.pins"), "x\n").unwrap();
-        fs::write(
-            dir.join("ws/os/manifest.toml"),
-            "[repos.idl]\ncommit = \"x\"\n\n[repos.\"kernel\"]\n",
-        )
-        .unwrap();
-        Bench { dir, env: Vec::new() }
+        let b = Bench { dir, env: Vec::new() };
+        b.lists(&[("idl", ""), ("engine", ""), ("os", "")]);
+        b
     }
 
     pub fn at(&self, path: &str) -> PathBuf {
@@ -42,6 +37,22 @@ impl Bench {
         fs::write(self.at(path), text).unwrap();
     }
 
+    pub fn lists(&self, repos: &[(&str, &str)]) {
+        let entry = |(name, rest): &(&str, &str)| {
+            let part = |key: &str, usual: String| {
+                if rest.contains(&format!("{key} = ")) {
+                    String::new()
+                } else {
+                    usual
+                }
+            };
+            let group = part("group", "group = \"core\"\n".into());
+            let commit = part("commit", format!("commit = \"{}\"\n", "0".repeat(40)));
+            format!("[repos.\"{name}\"]\n{group}{commit}{rest}\n")
+        };
+        self.write("ws/workspace.toml", &repos.iter().map(entry).collect::<String>());
+    }
+
     pub fn script(&self, path: &str, text: &str) {
         fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         let mut writer = Command::new("sh");
@@ -49,13 +60,6 @@ impl Bench {
         let mut writer = writer.stdin(Stdio::piped()).spawn().unwrap();
         write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{text}").unwrap();
         assert!(writer.wait().unwrap().success());
-    }
-
-    pub fn build_lib(&self, text: &str) {
-        let common = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/lib/common.sh");
-        fs::create_dir_all(self.at("ws/os/tools/lib")).unwrap();
-        symlink(common, self.at("ws/os/tools/lib/common.sh")).unwrap();
-        self.write("ws/os/tools/lib/build.sh", text);
     }
 
     pub fn run(&self, args: &[&str]) -> Ran {
@@ -71,7 +75,7 @@ impl Bench {
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
-            .env("SILICA_TOOLS", self.at("ws/os/tools"))
+            .env("SILICA_WS", self.at("ws"))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(input)
             .output()

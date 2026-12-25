@@ -6,7 +6,7 @@ fn documented(name: &str) -> Bench {
     let b = Bench::new(name);
     b.write(
         "ws/spec/UNSAFE_MODULES.md",
-        "# Unsafe\n\n| Repo | Path | Why |\n| --- | --- | --- |\n| kernel | `kernel/arch/` | HAL |\n",
+        "# Unsafe\n\n| Repo | Path | Why |\n| --- | --- | --- |\n| engine | `engine/arch/` | HAL |\n",
     );
     b.write("ws/examples/demo.rs", "fn main() {}\n");
     b.write(
@@ -34,9 +34,9 @@ fn the_unsafe_list_is_a_table_with_paths() {
     let list = b.at("ws/spec/UNSAFE_MODULES.md");
     let good = fs::read_to_string(&list).unwrap();
     for (row, why) in [
-        ("| kernel | no-backticks | why |\n", "missing backticked path"),
+        ("| engine | no-backticks | why |\n", "missing backticked path"),
         ("| Kernel! | `a/` | why |\n", "invalid repo name"),
-        ("| kernel | `a/`\n", "expected 3 table columns"),
+        ("| engine | `a/`\n", "expected 3 table columns"),
     ] {
         fs::write(&list, format!("{good}{row}")).unwrap();
         one_error(&b, why);
@@ -64,21 +64,21 @@ fn a_document_that_is_named_exists() {
     let b = documented("docs-names");
     let gone = ["spec/", "GONE.md"].concat();
     b.write(
-        "ws/kernel/a.rs",
+        "ws/engine/a.rs",
         &format!("fn a() {{}}\n`{gone}`\nspec/UNSAFE_MODULES.md\n"),
     );
-    b.write("ws/kernel/vendor/x/y", &gone);
+    b.write("ws/engine/vendor/x/y", &gone);
     for args in [&["init", "-q"][..], &["add", "a.rs", "vendor"]] {
         assert!(
             Command::new("git")
                 .args(args)
-                .current_dir(b.at("ws/kernel"))
+                .current_dir(b.at("ws/engine"))
                 .status()
                 .unwrap()
                 .success()
         );
     }
-    one_error(&b, &format!("kernel/a.rs:2: names {gone}, which does not exist"));
+    one_error(&b, &format!("engine/a.rs:2: names {gone}, which does not exist"));
 }
 
 #[test]

@@ -39,16 +39,12 @@ impl Shop {
         let mut b = Bench::new(name);
         b.env = rust_homes();
         b.write(".gitconfig", "[protocol \"file\"]\nallow = always\n");
-        b.write("ws/MILESTONE", "0\n");
         let alpha = remote(&b, "alpha", Some("alpha-crate"));
         let dot = remote(&b, ".dot", None);
         let later = remote(&b, "later", Some("later-crate"));
         let shop = Shop { b, alpha, dot, later };
         shop.manifest(&shop.dot);
-        git(&shop.at("os"), &["init", "-q"]);
-        commit(&shop.at("os"), "fake");
-        shop.b
-            .write("ws/.gitignore", "/os/\n/alpha/\n/.dot/\n/later/\n/target\n");
+        shop.b.write("ws/.gitignore", "/alpha/\n/.dot/\n/later/\n/target\n");
         git(&shop.b.at("ws"), &["init", "-q"]);
         commit(&shop.b.at("ws"), "workshop");
         shop
@@ -61,18 +57,14 @@ impl Shop {
     }
 
     fn manifest(&self, dot: &str) {
-        let mut text = String::new();
-        for (repo, named, milestone, pin) in [
-            ("alpha", "alpha", 0, self.alpha.as_str()),
-            (".dot", "\".dot\"", 0, dot),
-            ("later", "later", 1, &self.later),
-        ] {
+        let rest = |repo: &str, group: &str, pin: &str, publishes: &str| {
             let url = self.url(repo);
-            text.push_str(&format!(
-                "[repos.{named}]\nurl = \"{url}\"\nmilestone = {milestone}\ncommit = \"{pin}\"\n\n"
-            ));
-        }
-        self.b.write("ws/os/manifest.toml", &text);
+            format!("group = \"{group}\"\ncommit = \"{pin}\"\nurl = \"{url}\"\npublishes = [{publishes}]\n")
+        };
+        let alpha = rest("alpha", "core", &self.alpha, "\"alpha-crate\"");
+        let dot = rest(".dot", "core", dot, "");
+        let later = rest("later", "products", &self.later, "\"later-crate\"");
+        self.b.lists(&[("alpha", &alpha), (".dot", &dot), ("later", &later)]);
     }
 
     fn url(&self, repo: &str) -> String {
@@ -115,7 +107,7 @@ impl Shop {
 fn a_fresh_workshop_gets_each_repository_at_its_pin() {
     let shop = Shop::new("sync-fresh");
     let ran = shop.right(&[]);
-    for repo in ["os", "alpha", ".dot"] {
+    for repo in ["alpha", ".dot"] {
         let line = format!("sync: HEAD {repo} {}", shop.head(repo));
         assert!(ran.out.lines().any(|l| l == line), "{line:?} in {}", ran.out);
     }
@@ -238,10 +230,9 @@ fn files_that_appear_while_it_clones_are_kept() {
 }
 
 #[test]
-fn a_repository_comes_with_its_milestone() {
-    let shop = Shop::synced("sync-milestone");
-    shop.b.write("ws/MILESTONE", "1\n");
-    shop.right(&[]);
+fn a_repository_comes_with_its_group() {
+    let shop = Shop::synced("sync-group");
+    shop.right(&["--group", "products"]);
     assert_eq!(shop.head("later"), shop.later);
     let patch = fs::read_to_string(shop.b.at(PATCH)).unwrap();
     for (name, repo) in [("alpha-crate", "alpha"), ("later-crate", "later")] {
@@ -282,7 +273,7 @@ fn the_build_directory_may_be_on_another_disk() {
     symlink(&far, shop.at("target")).unwrap();
     fs::create_dir(shop.at(".dot")).unwrap();
     let disk = |dir: &Path| fs::metadata(dir).unwrap().dev();
-    let apart = disk(&far) != disk(&shop.at("os"));
+    let apart = disk(&far) != disk(&shop.b.at("ws"));
     let ran = shop.b.run(&["sync"]);
     fs::remove_dir_all(&far).unwrap();
     assert!(apart, "both are on one disk");
@@ -296,8 +287,8 @@ fn the_build_directory_may_be_on_another_disk() {
 #[test]
 fn an_argument_it_does_not_know_is_refused() {
     let shop = Shop::new("sync-arguments");
-    for args in [&["--bogus"][..], &["--update", "--toolchain"], &[""]] {
-        shop.wrong(args, 2, "usage: sync.sh [--update|--toolchain]");
+    for args in [&["--bogus"][..], &["--update", "--update"], &["--group", "mine"], &[""]] {
+        shop.wrong(args, 2, "usage: dev sync [--update]");
     }
     assert!(!shop.at("alpha").exists());
 }

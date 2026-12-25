@@ -1,5 +1,5 @@
 use crate::git::{ask, quiet as git};
-use crate::workshop::Workshop;
+use crate::workspace::Workspace;
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::Path;
@@ -11,9 +11,9 @@ pub fn run(args: &[String]) -> Done {
         [one] if one == "--remote" => true,
         _ => return stop("usage: landed.sh [--remote]"),
     };
-    let workshop = Workshop::find()?;
-    let mut places = vec![("workshop", workshop.root.clone())];
-    places.extend(workshop.repos.iter().map(|r| (r.as_str(), workshop.root.join(r))));
+    let workspace = Workspace::find()?;
+    let mut places = vec![("workshop", workspace.root.clone())];
+    places.extend(workspace.cloned().map(|(r, dir)| (r.name.as_str(), dir)));
     places.retain(|(_, dir)| dir.join(".git").exists());
     let found: Vec<(&str, Vec<String>)> = thread::scope(|s| {
         let looks: Vec<_> = places

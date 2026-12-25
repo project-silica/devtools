@@ -18,22 +18,22 @@ fn krate(b: &Bench, dir: &str, name: &str, rest: &str) {
 
 fn usual(repo: &str) -> (&'static str, String) {
     match repo {
-        "idl" => ("idlc", String::new()),
-        "kernel" => {
-            let own = "kernel-core = { path = \"kernel-core\" }\nlibsys = { path = \"libsys\" }";
-            ("kernel", format!("{own}\nidlc = {{ git = \"{OURS}/idl\" }}"))
+        "base" => ("idlc", String::new()),
+        "engine" => {
+            let own = "engine-core = { path = \"engine-core\" }\nlibsys = { path = \"libsys\" }";
+            ("engine", format!("{own}\nidlc = {{ git = \"{OURS}/base\" }}"))
         }
-        "system" => {
+        "services" => {
             let ours = format!(
-                "libsys = {{ git = \"{OURS}/kernel\" }}\nidlc = {{ git = \"{OURS}/idl.git\", branch = \"main\" }}"
+                "libsys = {{ git = \"{OURS}/engine\" }}\nidlc = {{ git = \"{OURS}/base.git\", branch = \"main\" }}"
             );
             let others = "helper = { path = \"crates/helper\" }\nserde = \"1\"";
             (
-                "system",
-                format!("{ours}\n{others}\nelsewhere = {{ git = \"https://example.invalid/someone/os\" }}"),
+                "services",
+                format!("{ours}\n{others}\nelsewhere = {{ git = \"https://example.invalid/someone/image\" }}"),
             )
         }
-        _ => ("drivers", format!("idlc = {{ git = \"{OURS}/idl\" }}")),
+        _ => ("drivers", format!("idlc = {{ git = \"{OURS}/base\" }}")),
     }
 }
 
@@ -41,33 +41,39 @@ impl Shop {
     fn new(name: &str) -> Shop {
         let mut b = Bench::new(name);
         b.env = rust_homes();
-        let mut manifest = String::new();
-        for repo in ["spec", "idl", "kernel", "system", "drivers"] {
-            let url = match repo {
-                "drivers" => "https://git.example.invalid/silica/drivers.git".to_string(),
-                _ => format!("{OURS}/{repo}"),
-            };
-            manifest.push_str(&format!("[repos.{repo}]\nurl = \"{url}\"\ncommit = \"x\"\n\n"));
-            fs::create_dir_all(b.at("ws").join(repo)).unwrap();
+        let below = "needs = [\"base\", \"engine\"]\n";
+        let far = "url = \"https://git.example.invalid/silica/drivers.git\"\n";
+        b.lists(&[
+            ("spec", ""),
+            ("base", "publishes = [\"idlc\"]\n"),
+            (
+                "engine",
+                "needs = [\"base\"]\npublishes = [\"libsys\", \"silica-accel\"]\napart = [\"silica-accel\"]\n",
+            ),
+            ("services", below),
+            ("drivers", &format!("{far}{below}")),
+        ]);
+        for repo in ["spec", "base", "engine", "services", "drivers"] {
+            b.write(&format!("ws/{repo}/.gitignore"), "target\n");
+            crate::bench::git(&b.at("ws").join(repo), &["init", "-q"]);
         }
-        b.write("ws/os/manifest.toml", &manifest);
-        krate(&b, "ws/kernel/kernel-core", "kernel-core", "");
+        krate(&b, "ws/engine/engine-core", "engine-core", "");
         krate(
             &b,
-            "ws/kernel/libsys",
+            "ws/engine/libsys",
             "libsys",
-            "kernel-core = { path = \"../kernel-core\" }",
+            "engine-core = { path = \"../engine-core\" }",
         );
         krate(
             &b,
-            "ws/kernel/accel",
+            "ws/engine/accel",
             "silica-accel",
-            "kernel-core = { path = \"../kernel-core\" }",
+            "engine-core = { path = \"../engine-core\" }",
         );
-        krate(&b, "ws/kernel/boot", "boot", "");
-        krate(&b, "ws/system/crates/helper", "helper", "");
+        krate(&b, "ws/engine/boot", "boot", "");
+        krate(&b, "ws/services/crates/helper", "helper", "");
         let shop = Shop(b);
-        ["idl", "kernel", "system", "drivers"]
+        ["base", "engine", "services", "drivers"]
             .iter()
             .for_each(|r| shop.with(r, ""));
         shop
@@ -123,38 +129,38 @@ fn each_repository_uses_only_those_below_it() {
     let s = Shop::new("deps-direction");
     s.right("a workshop as it should be");
     for (repo, name, to) in [
-        ("idl", "libsys", "kernel"),
-        ("idl", "again", "idl"),
-        ("idl", "tool", "os"),
-        ("kernel", "svc", "system"),
-        ("kernel", "k2", "kernel"),
-        ("kernel", "tool", "os"),
-        ("system", "kernel-core", "kernel"),
-        ("system", "d", "drivers"),
-        ("system", "s", "spec"),
-        ("system", "tool", "os"),
-        ("drivers", "svc", "system"),
+        ("base", "libsys", "engine"),
+        ("base", "again", "base"),
+        ("base", "tool", "image"),
+        ("engine", "svc", "services"),
+        ("engine", "k2", "engine"),
+        ("engine", "tool", "image"),
+        ("services", "engine-core", "engine"),
+        ("services", "d", "drivers"),
+        ("services", "s", "spec"),
+        ("services", "tool", "image"),
+        ("drivers", "svc", "services"),
         ("drivers", "w", "workshop"),
     ] {
         s.forbids(repo, &format!("{name} = {}", git(to)), &format!("{to}/{name}"));
     }
     s.forbids(
-        "system",
+        "services",
         "d = { git = \"https://git.example.invalid/silica/drivers\" }",
         "drivers/d",
     );
     s.permits(
-        "system",
-        &format!("libsys2 = {{ package = \"libsys\", git = \"{OURS}/kernel\", rev = \"abc\" }}"),
+        "services",
+        &format!("libsys2 = {{ package = \"libsys\", git = \"{OURS}/engine\", rev = \"abc\" }}"),
     );
     s.permits(
-        "kernel",
-        &format!("idl2 = {{ package = \"idlc\", git = \"{OURS}/idl\", branch = \"main\" }}"),
+        "engine",
+        &format!("idl2 = {{ package = \"idlc\", git = \"{OURS}/base\", branch = \"main\" }}"),
     );
-    s.permits("drivers", &format!("libsys = {{ git = \"{OURS}/kernel.git\" }}"));
+    s.permits("drivers", &format!("libsys = {{ git = \"{OURS}/engine.git\" }}"));
     s.permits(
         "drivers",
-        "o = { git = \"https://example.invalid/silica/os\" }\nw = \"2\"",
+        "o = { git = \"https://example.invalid/silica/image\" }\nw = \"2\"",
     );
 }
 
@@ -162,65 +168,65 @@ fn each_repository_uses_only_those_below_it() {
 fn a_dependency_is_judged_by_its_package_and_kind_does_not_matter() {
     let s = Shop::new("deps-kinds");
     s.forbids(
-        "system",
-        &format!("lib2 = {{ package = \"kernel-core\", git = \"{OURS}/kernel\" }}"),
-        "kernel/kernel-core",
+        "services",
+        &format!("lib2 = {{ package = \"engine-core\", git = \"{OURS}/engine\" }}"),
+        "engine/engine-core",
     );
     for heading in [
         "[build-dependencies]",
         "[dev-dependencies]",
         "[target.'cfg(unix)'.dependencies]",
     ] {
-        s.forbids("system", &format!("{heading}\ntool = {}", git("os")), "os/tool");
+        s.forbids("services", &format!("{heading}\ntool = {}", git("image")), "image/tool");
     }
     s.forbids(
-        "system",
-        &format!("tool = {{ git = \"{OURS}/os\", optional = true }}"),
-        "os/tool",
+        "services",
+        &format!("tool = {{ git = \"{OURS}/image\", optional = true }}"),
+        "image/tool",
     );
     s.forbids(
-        "system",
-        &format!("tool = {{ git = \"{OURS}/os\", tag = \"v1\" }}"),
-        "os/tool",
+        "services",
+        &format!("tool = {{ git = \"{OURS}/image\", tag = \"v1\" }}"),
+        "image/tool",
     );
     for url in [
-        "https://github.com/project-silica/os.git",
-        "https://github.com/project-silica/os/",
-        "https://github.com/Project-Silica/OS",
-        "ssh://git@github.com/project-silica/os",
-        "http://github.com/project-silica/os",
-        "https://www.github.com/project-silica/os",
+        "https://github.com/project-silica/image.git",
+        "https://github.com/project-silica/image/",
+        "https://github.com/Project-Silica/IMAGE",
+        "ssh://git@github.com/project-silica/image",
+        "http://github.com/project-silica/image",
+        "https://www.github.com/project-silica/image",
     ] {
-        s.forbids("system", &format!("tool = {{ git = \"{url}\" }}"), "os/tool");
+        s.forbids("services", &format!("tool = {{ git = \"{url}\" }}"), "image/tool");
     }
 }
 
 #[test]
 fn instructions_of_the_processor_are_for_programs_only() {
     let s = Shop::new("deps-accel");
-    s.permits("system", "silica-accel = { path = \"../kernel/accel\" }");
-    s.permits("drivers", &format!("silica-accel = {}", git("kernel")));
-    s.forbids("kernel", "silica-accel = { path = \"accel\" }", "silica-accel");
+    s.permits("services", "silica-accel = { path = \"../engine/accel\" }");
+    s.permits("drivers", &format!("silica-accel = {}", git("engine")));
+    s.forbids("engine", "silica-accel = { path = \"accel\" }", "silica-accel");
     s.forbids(
-        "kernel",
+        "engine",
         "fast = { package = \"silica-accel\", path = \"accel\", optional = true }",
         "silica-accel",
     );
     s.forbids(
-        "kernel",
+        "engine",
         "[target.'cfg(unix)'.build-dependencies]\nsilica-accel = { path = \"accel\" }",
         "silica-accel",
     );
     for via in ["libsys", "boot"] {
-        let manifest = s.0.at(&format!("ws/kernel/{via}/Cargo.toml"));
+        let manifest = s.0.at(&format!("ws/engine/{via}/Cargo.toml"));
         let before = fs::read_to_string(&manifest).unwrap();
         krate(
             &s.0,
-            &format!("ws/kernel/{via}"),
+            &format!("ws/engine/{via}"),
             via,
             "silica-accel = { path = \"../accel\" }",
         );
-        s.wrong(via, &[&format!("kernel/{via}"), "silica-accel"]);
+        s.wrong(via, &[&format!("engine/{via}"), "silica-accel"]);
         fs::write(&manifest, before).unwrap();
     }
 }
@@ -230,59 +236,68 @@ fn a_path_is_judged_by_where_it_leads() {
     let s = Shop::new("deps-paths");
     krate(&s.0, "outside", "outside", "");
     s.permits(
-        "system",
-        "libsys3 = { package = \"libsys\", path = \"../kernel/libsys\" }",
+        "services",
+        "libsys3 = { package = \"libsys\", path = \"../engine/libsys\" }",
     );
-    s.permits("system", "other = { path = \"../idl\" }");
-    s.permits("system", "again = { package = \"helper\", path = \"crates/helper\" }");
+    s.permits("services", "other = { package = \"idlc\", path = \"../base\" }");
+    s.permits("services", "again = { package = \"helper\", path = \"crates/helper\" }");
     s.forbids(
-        "system",
-        "kc = { package = \"kernel-core\", path = \"../kernel/kernel-core\" }",
-        "kernel/kernel-core",
+        "services",
+        "kc = { package = \"engine-core\", path = \"../engine/engine-core\" }",
+        "engine/engine-core",
     );
-    s.forbids("idl", "libsys = { path = \"../kernel/libsys\" }", "kernel/libsys");
+    s.forbids("base", "libsys = { path = \"../engine/libsys\" }", "engine/libsys");
     s.forbids(
-        "system",
+        "services",
         &format!("other = {{ path = \"{}\" }}", s.0.path("outside")),
         "other leaves",
     );
-    s.forbids("system", "other = { path = \"crates/../../drivers\" }", "drivers/other");
     s.forbids(
-        "kernel",
-        "[dev-dependencies]\nother = { path = \"../system\" }",
-        "system/other",
+        "services",
+        "other = { path = \"crates/../../drivers\" }",
+        "drivers/other",
     );
-    symlink(s.0.at("outside"), s.0.at("ws/system/crates/link")).unwrap();
-    s.forbids("system", "other = { path = \"crates/link\" }", "other leaves");
+    s.forbids(
+        "engine",
+        "[dev-dependencies]\nother = { path = \"../services\" }",
+        "services/other",
+    );
+    symlink(s.0.at("outside"), s.0.at("ws/services/crates/link")).unwrap();
+    s.forbids("services", "other = { path = \"crates/link\" }", "other leaves");
 }
 
 #[test]
 fn every_manifest_is_read_and_one_that_cannot_be_is_named() {
     let s = Shop::new("deps-manifests");
-    let kernel = format!("libsys = {}", git("kernel"));
-    krate(&s.0, "ws/idl/fuzz", "fuzz", &format!("{kernel}\n[workspace]"));
-    s.wrong("a workspace of its own", &["idl/fuzz", "kernel/libsys"]);
-    fs::remove_dir_all(s.0.at("ws/idl/fuzz")).unwrap();
-    krate(&s.0, "ws/idl/vendor/x", "x", &kernel);
-    krate(&s.0, "ws/idl/target/x", "x", &kernel);
+    let engine = format!("libsys = {}", git("engine"));
+    krate(&s.0, "ws/base/fuzz", "fuzz", &format!("{engine}\n[workspace]"));
+    s.wrong("a workspace of its own", &["base/fuzz", "engine/libsys"]);
+    fs::remove_dir_all(s.0.at("ws/base/fuzz")).unwrap();
+    krate(&s.0, "ws/base/vendor/x", "x", &engine);
+    krate(&s.0, "ws/base/target/x", "x", &engine);
     s.right("what is vendored or built is not ours");
-    s.with("kernel", "[workspace]\nmembers = [\"libsys\", \"kernel-core\"]");
-    let libsys = fs::read_to_string(s.0.at("ws/kernel/libsys/Cargo.toml")).unwrap();
-    krate(&s.0, "ws/kernel/libsys", "libsys", &format!("svc = {}", git("system")));
-    s.wrong("a member is reported once", &["kernel/libsys", "system/svc"]);
-    fs::write(s.0.at("ws/kernel/libsys/Cargo.toml"), libsys).unwrap();
-    s.with("kernel", "");
-    s.0.write("ws/system/templates/app/Cargo.toml", "name = {{name}}\n");
+    s.with("engine", "[workspace]\nmembers = [\"libsys\", \"engine-core\"]");
+    let libsys = fs::read_to_string(s.0.at("ws/engine/libsys/Cargo.toml")).unwrap();
+    krate(
+        &s.0,
+        "ws/engine/libsys",
+        "libsys",
+        &format!("svc = {}", git("services")),
+    );
+    s.wrong("a member is reported once", &["engine/libsys", "services/svc"]);
+    fs::write(s.0.at("ws/engine/libsys/Cargo.toml"), libsys).unwrap();
+    s.with("engine", "");
+    s.0.write("ws/services/templates/app/Cargo.toml", "name = {{name}}\n");
     let ran = s.run();
     assert!(
         ran.code == 0
             && ran
                 .out
-                .contains("WARNING: check-deps: system: cannot read templates/app/Cargo.toml"),
+                .contains("WARNING: check-deps: services: cannot read templates/app/Cargo.toml"),
         "{}",
         ran.out
     );
-    fs::remove_dir_all(s.0.at("ws/system/templates")).unwrap();
+    fs::remove_dir_all(s.0.at("ws/services/templates")).unwrap();
     s.0.write("ws/drivers/Cargo.toml", "this is not toml [\n");
     s.wrong("a repository's own", &["drivers: cargo metadata failed"]);
 }
@@ -290,12 +305,12 @@ fn every_manifest_is_read_and_one_that_cannot_be_is_named() {
 #[test]
 fn every_violation_is_named() {
     let s = Shop::new("deps-several");
-    s.with("idl", &format!("libsys = {}", git("kernel")));
-    s.with("system", &format!("tool = {}", git("os")));
-    s.with("drivers", "other = { path = \"../system\" }");
+    s.with("base", &format!("libsys = {}", git("engine")));
+    s.with("services", &format!("tool = {}", git("image")));
+    s.with("drivers", "other = { path = \"../services\" }");
     let ran = s.run();
     assert_eq!((ran.code, ran.out.matches("ERROR:").count()), (1, 3), "{}", ran.out);
-    for what in ["kernel/libsys", "os/tool", "system/other"] {
+    for what in ["engine/libsys", "image/tool", "services/other"] {
         assert!(ran.out.contains(what), "{what} in {}", ran.out);
     }
     let ran = s.0.run(&["check-deps", "bogus"]);
@@ -317,7 +332,7 @@ fn sum(text: &str) -> String {
 #[test]
 fn a_vendored_crate_is_the_published_one() {
     let s = Shop::new("deps-vendored");
-    let dir = "ws/system/vendor/dep";
+    let dir = "ws/services/vendor/dep";
     let (source, manifest, package) = ("pub fn f() {}", "[package]\nname = \"dep\"", sum("dep"));
     let files = format!(
         "\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"",
@@ -327,7 +342,7 @@ fn a_vendored_crate_is_the_published_one() {
     let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
     let lock = format!("version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n{registry}\n");
     let lay = |files: &str, package: &str| {
-        let _ = fs::remove_dir_all(s.0.at("ws/system/vendor"));
+        let _ = fs::remove_dir_all(s.0.at("ws/services/vendor"));
         s.0.write(&format!("{dir}/src/lib.rs"), source);
         s.0.write(&format!("{dir}/Cargo.toml"), manifest);
         s.0.write(
@@ -335,7 +350,7 @@ fn a_vendored_crate_is_the_published_one() {
             &format!("{{\"files\":{{{files}}}{package}}}"),
         );
         s.0.write(
-            "ws/system/Cargo.lock",
+            "ws/services/Cargo.lock",
             &format!("{lock}checksum = \"{}\"\n", sum("dep")),
         );
     };
@@ -360,8 +375,8 @@ fn a_vendored_crate_is_the_published_one() {
     s.wrong("no package checksum", &["vendor/dep is not a package"]);
     lay(&files, &format!(",\"package\":\"{}\"", sum("other")));
     s.wrong("another package's checksum", &["vendor/dep is not a package"]);
-    fs::remove_dir_all(s.0.at("ws/system/vendor")).unwrap();
-    s.0.write("ws/system/Cargo.lock", &lock);
+    fs::remove_dir_all(s.0.at("ws/services/vendor")).unwrap();
+    s.0.write("ws/services/Cargo.lock", &lock);
     s.wrong(
         "a lock file without a checksum",
         &["Cargo.lock: \"dep\" has no checksum"],

@@ -1,6 +1,8 @@
+use crate::git::listed;
+use crate::workspace::Workspace;
+use crate::{Done, Stop, stop};
 use std::ops::Range;
 use std::path::Path;
-use std::process::{Command, ExitCode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -501,7 +503,7 @@ fn strip(text: &str, found: &[Range<usize>]) -> String {
 const BANNED: &str = concat!("pyth", "on");
 const BANNED_FILES: [&str; 7] = ["py", "pyc", "pyo", "pyw", "pyi", "pyz", "ipynb"];
 
-fn theirs(name: &str) -> bool {
+pub fn theirs(name: &str) -> bool {
     name.split('/').any(|part| part == "vendor" || part == "patches")
 }
 
@@ -525,56 +527,32 @@ fn mentions(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn files(root: &Path, only: &[String]) -> Result<Vec<String>, String> {
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
-        .args(only)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    if !listed.status.success() {
-        return Err(format!(
-            "{}: {}",
-            root.display(),
-            String::from_utf8_lossy(&listed.stderr).trim()
-        ));
-    }
-    let names = String::from_utf8(listed.stdout).map_err(|e| format!("a file's name: {e}"))?;
-    Ok(names
-        .split('\0')
-        .filter(|name| {
-            let path = root.join(name);
-            !name.is_empty() && path.is_file() && !path.is_symlink()
-        })
-        .map(String::from)
-        .collect())
-}
-
-fn report(name: &str, text: &str, found: &[Range<usize>]) {
+fn report(name: &str, text: &str, found: &[Range<usize>], said: &mut Vec<String>) {
     let (mut at, mut line) = (0, 1);
     for r in found {
         line += text[at..r.start].matches('\n').count();
         at = r.start;
         let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-        println!("{name}:{line}: {}", text[start..].lines().next().unwrap_or("").trim());
+        let shown = text[start..].lines().next().unwrap_or("").trim();
+        said.push(format!("{name}:{line}: {shown}"));
     }
 }
 
-fn run() -> Result<bool, String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [rule @ ("comments" | "interpreters" | "strip"), root, only @ ..] =
-        &args.iter().map(String::as_str).collect::<Vec<_>>()[..]
-    else {
-        return Err("usage: rules comments|interpreters|strip <root> [path]...".into());
-    };
-    let root = Path::new(root);
-    let only: Vec<String> = only.iter().map(ToString::to_string).collect();
-    let mut clean = true;
-    for name in files(root, &only)? {
-        if *rule == "interpreters" && is_script(&name) {
-            println!("{name}: a script of the banned interpreter");
-            clean = false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    Comments,
+    Interpreters,
+    Strip,
+}
+
+pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    for name in listed(root, only)? {
+        if rule == Rule::Interpreters && except.contains(&name) {
+            continue;
+        }
+        if rule == Rule::Interpreters && is_script(&name) {
+            said.push(format!("{name}: a script of the banned interpreter"));
             continue;
         }
         if theirs(&name) {
@@ -585,33 +563,63 @@ fn run() -> Result<bool, String> {
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
-        let found = match (*rule, kind(&name, &text)) {
-            ("interpreters", _) => mentions(&text),
+        let found = match (rule, kind(&name, &text)) {
+            (Rule::Interpreters, _) => mentions(&text),
             (_, Some(kind)) => comments(kind, &text),
             (_, None) => continue,
         };
         if found.is_empty() {
             continue;
         }
-        if *rule == "strip" {
+        if rule == Rule::Strip {
             std::fs::write(&path, strip(&text, &found)).map_err(|e| format!("{name}: {e}"))?;
             continue;
         }
-        clean = false;
-        report(&name, &text, &found);
+        report(&name, &text, &found, &mut said);
     }
-    Ok(clean)
+    Ok(said)
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(e) => {
-            eprintln!("rules: {e}");
-            ExitCode::from(2)
+const USAGE: &str = "usage: dev rules [--strip] [repository]...";
+
+pub fn run(args: &[String]) -> Done {
+    let stripping = args.first().is_some_and(|a| a == "--strip");
+    let named = &args[usize::from(stripping)..];
+    let workspace = Workspace::find()?;
+    let known = |n: &String| n == "workshop" || workspace.manifest.repo(n).is_some();
+    if let Some(other) = named.iter().find(|n| !known(n)) {
+        return stop(format!("{other} is no repository of the workspace ({USAGE})"));
+    }
+    let wanted = |name: &str| named.is_empty() || named.iter().any(|n| n == name);
+    let mut clean = true;
+    let mut places = Vec::new();
+    if wanted("workshop") && workspace.root.join(".git").exists() {
+        places.push(("workshop", workspace.root.clone(), &[][..], &[][..]));
+    }
+    for (repo, dir) in workspace.cloned().filter(|(r, _)| wanted(&r.name)) {
+        places.push((&repo.name, dir, &repo.owned, &repo.interpreter));
+    }
+    if let Some(gone) = named.iter().find(|n| !places.iter().any(|(p, ..)| p == n)) {
+        return stop(format!("{gone} is not cloned"));
+    }
+    let rules: &[Rule] = if stripping {
+        &[Rule::Strip]
+    } else {
+        &[Rule::Comments, Rule::Interpreters]
+    };
+    for (name, dir, only, except) in &places {
+        for rule in rules {
+            for line in check(*rule, dir, only, except)? {
+                println!("ERROR: rules: {name}/{line}");
+                clean = false;
+            }
         }
     }
+    if !clean {
+        return Err(Stop::Failed);
+    }
+    println!("RULES: OK ({} repositories)", places.len());
+    Ok(())
 }
 
 #[cfg(test)]

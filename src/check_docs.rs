@@ -1,5 +1,5 @@
 use crate::files::{under, walk};
-use crate::workshop::Workshop;
+use crate::workspace::Workspace;
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::Path;
@@ -10,11 +10,11 @@ pub fn run(args: &[String]) -> Done {
         println!("usage: check-docs.sh");
         return stop(format!("unknown argument: {arg}"));
     }
-    let workshop = Workshop::find()?;
-    let mut bad = unsafe_modules(&workshop.root);
-    bad.extend(copied_sources(&workshop.root));
-    for repo in &workshop.repos {
-        bad.extend(references(&workshop.root, repo));
+    let workspace = Workspace::find()?;
+    let mut bad = unsafe_modules(&workspace.root);
+    bad.extend(copied_sources(&workspace.root));
+    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
+        bad.extend(references(&workspace.root, &repo.name, &dir));
     }
     bad.iter().for_each(|b| println!("ERROR: check-docs: {b}"));
     if !bad.is_empty() {
@@ -127,12 +127,11 @@ fn documents_named(line: &str) -> Vec<&str> {
     named
 }
 
-fn references(root: &Path, repo: &str) -> Vec<String> {
-    let dir = root.join(repo);
+fn references(root: &Path, repo: &str, dir: &Path) -> Vec<String> {
     if !dir.join(".git").exists() {
         return Vec::new();
     }
-    let list = Command::new("git").args(["ls-files", "-z"]).current_dir(&dir).output();
+    let list = Command::new("git").args(["ls-files", "-z"]).current_dir(dir).output();
     let list = match list {
         Ok(list) if list.status.success() => String::from_utf8_lossy(&list.stdout).into_owned(),
         _ => return vec![format!("{repo}: git cannot list its files")],

@@ -14,10 +14,6 @@ path = "src/lib.rs"
 name = "dev"
 path = "src/main.rs"
 
-[[bin]]
-name = "rules"
-path = "src/rules.rs"
-
 [lints.rust]
 unsafe_code = "forbid"
 

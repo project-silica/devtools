@@ -1,4 +1,4 @@
-use devtools::{Stop, check_deps, check_docs, check_target_purity, landed, pin, sync};
+use devtools::{Stop, check_deps, check_docs, check_unsafe, landed, pin, rules, sync, workspace::Workspace};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -8,9 +8,11 @@ fn main() -> ExitCode {
     let done = match name.as_str() {
         "check-deps" => check_deps::run(&args),
         "check-docs" => check_docs::run(&args),
-        "check-target-purity" => check_target_purity::run(&args),
+        "check-unsafe" => check_unsafe::run(&args),
+        "get" => get(&args),
         "landed" => landed::run(&args),
         "pin" => pin::run(&args),
+        "rules" => rules::run(&args),
         "sync" => sync::run(&args),
         _ => {
             println!("ERROR: dev: no tool is named {name:?}");
@@ -26,4 +28,23 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn get(args: &[String]) -> Result<(), Stop> {
+    let [what] = args else {
+        return devtools::stop("usage: dev get root|repos|<setting>|<repository>");
+    };
+    let workspace = Workspace::find()?;
+    match what.as_str() {
+        "root" => println!("{}", workspace.root.display()),
+        "repos" => workspace.manifest.repos.iter().for_each(|r| println!("{}", r.name)),
+        _ => {
+            let commit = workspace.manifest.repo(what).map(|r| r.commit.as_str());
+            match commit.or(workspace.manifest.setting(what)) {
+                Some(value) => println!("{value}"),
+                None => return devtools::stop(format!("the workspace has no {what}")),
+            }
+        }
+    }
+    Ok(())
 }

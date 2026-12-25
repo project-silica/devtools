@@ -1,0 +1,25 @@
+[package]
+name = "silica-devtools"
+description = "The tools every Silica repository shares: the workspace and its pins, the rules, and the helpers behind them."
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "devtools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dev"
+path = "src/main.rs"
+
+[[bin]]
+name = "rules"
+path = "src/rules.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 2

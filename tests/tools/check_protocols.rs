@@ -46,7 +46,6 @@ impl Shop {
         );
         b.write(&format!("{IDL}/src/main.rs"), COMPILER);
         b.write(FILE, FIRST);
-        b.write("ws/MILESTONE", "5\n");
         for dir in [IDL, "ws"] {
             git(&b.at(dir), &["init", "-q"]);
         }
@@ -114,11 +113,13 @@ fn a_published_protocol_keeps_its_methods_and_its_file() {
 }
 
 #[test]
-fn a_method_retires_only_before_m9() {
+fn a_method_retires_only_before_the_first_stable_release() {
     let shop = Shop::new("protocols-retired");
     shop.b.write(FILE, "write @1\nreserved size @3\n");
     shop.right(&[&shop.shipped]);
-    shop.b.write("ws/MILESTONE", "9\n");
+    let text = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    shop.b
+        .write("ws/workspace.toml", &format!("stable = \"2027.01.0\"\n{text}"));
     shop.wrong(1, "size @3 removed");
 }
 
@@ -142,11 +143,6 @@ fn what_cannot_be_checked_is_an_error() {
     shop.pin(&unknown, &unknown);
     shop.wrong(2, &unknown);
     shop.pin(&shop.shipped, &shop.shipped);
-    shop.b.write("ws/MILESTONE", "\n");
-    shop.wrong(2, "milestone");
-    fs::remove_file(shop.b.at("ws/MILESTONE")).unwrap();
-    shop.wrong(2, "MILESTONE: No such file");
-    shop.b.write("ws/MILESTONE", "5\n");
     fs::remove_file(shop.b.at(FILE)).unwrap();
     let none = shop.commit("no protocols");
     shop.wrong(2, "no current protocols under");

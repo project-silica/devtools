@@ -34,9 +34,7 @@ pub fn run(args: &[String]) -> Done {
         .iter()
         .map(|r| (r.name.clone(), there(r)))
         .collect();
-    if dirs.iter().any(|(r, _)| r.name == "os") {
-        tops.push(("tools".into(), Some(top(&workspace.root.join("tools")))));
-    }
+    tops.push(("tools".into(), Some(top(&workspace.root.join("tools")))));
     let crates = allowed_crates(&workspace.root);
     let repos = Repos {
         crates,

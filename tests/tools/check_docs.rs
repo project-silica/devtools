@@ -35,6 +35,8 @@ fn the_unsafe_list_is_a_table_with_paths() {
     let good = fs::read_to_string(&list).unwrap();
     for (row, why) in [
         ("| engine | no-backticks | why |\n", "missing backticked path"),
+        ("| engine | `` | why |\n", "missing backticked path"),
+        ("| engine | `a | why |\n", "missing backticked path"),
         ("| Kernel! | `a/` | why |\n", "invalid repo name"),
         ("| engine | `a/`\n", "expected 3 table columns"),
     ] {
@@ -68,6 +70,11 @@ fn a_source_shown_in_a_document_is_the_source() {
     );
     fs::remove_file(b.at("ws/examples/demo.rs")).unwrap();
     one_error(&b, "no such file");
+    for unreadable in ["", "examples/demo.rs twice"] {
+        let shown = format!("```rust file={unreadable}\nfn main() {{}}\n```\n");
+        b.write("ws/docs/deep/GUIDE.md", &shown);
+        one_error(&b, "no such file");
+    }
 }
 
 #[test]

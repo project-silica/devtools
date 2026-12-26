@@ -84,9 +84,7 @@ fn copied_sources(root: &Path) -> Vec<String> {
         for (number, line) in (1..).zip(text.lines()) {
             match &mut open {
                 None => {
-                    let path = line
-                        .strip_prefix("```rust file=")
-                        .filter(|p| !p.is_empty() && !p.contains(' '));
+                    let path = line.strip_prefix("```rust file=");
                     open = path.map(|p| (number, p, String::new()));
                 }
                 Some((start, path, copy)) if line.starts_with("```") => {

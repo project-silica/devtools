@@ -269,6 +269,11 @@ fn a_path_is_judged_by_where_it_leads() {
     );
     symlink(s.0.at("outside"), s.0.at("ws/services/crates/link")).unwrap();
     s.forbids("services", "other = { path = \"crates/link\" }", "other leaves");
+    s.forbids(
+        "engine",
+        "[package.metadata]\nx = { path = \"../services\", y = \"../services/crates\" }",
+        "services/crates",
+    );
 }
 
 #[test]

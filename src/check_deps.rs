@@ -75,7 +75,7 @@ pub fn run(args: &[String]) -> Done {
 }
 
 fn top(dir: &Path) -> BTreeSet<String> {
-    match quiet(dir, &["ls-files", "--cached"]) {
+    match quiet(dir, &["ls-files", "--cached", "--others", "--exclude-standard"]) {
         Some(files) => files
             .lines()
             .filter_map(|f| f.split('/').next())
@@ -271,9 +271,14 @@ impl Repos<'_> {
             if file.ends_with(".rs") || file.ends_with("Cargo.toml") {
                 said.extend(self.reaches(repo, dir, &file, &text));
             }
+            let mut dependencies = false;
             for (number, line) in (1..).zip(text.lines()) {
-                let what = above.iter().find_map(|(name, top)| called(line, name, top.as_ref()));
-                let what = what.or_else(|| linked(line, &file).filter(|(_, to)| !known(to)).map(|(all, _)| all));
+                if file.ends_with("Cargo.toml") && line.starts_with('[') {
+                    dependencies = line.contains("dependencies");
+                }
+                let line = if dependencies { judged(line) } else { line.into() };
+                let what = above.iter().find_map(|(name, top)| called(&line, name, top.as_ref()));
+                let what = what.or_else(|| linked(&line, &file).filter(|(_, to)| !known(to)).map(|(all, _)| all));
                 said.extend(what.map(|what| {
                     error(format!(
                         "{place}:{number} reaches {what}, which {} does not need {LAW}",
@@ -381,6 +386,13 @@ impl Repos<'_> {
 
 fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"')
+}
+
+fn judged(line: &str) -> String {
+    let mut parts = line.split("path = \"");
+    let mut rest = parts.next().unwrap_or("").to_string();
+    parts.for_each(|p| rest.push_str(p.split_once('"').map_or("", |(_, after)| after)));
+    rest
 }
 
 fn vendored(repo: &str, dir: &Path) -> Vec<String> {

@@ -297,7 +297,22 @@ fn the_shared_tools_are_oss_and_only_the_names_of_what_was_judged_are_said() {
             .collect(),
     );
     b.write("ws/mid/a.sh", "see absent/thing and ../absent/\n");
-    assert_eq!(b.run(&["check-deps"]).code, 0);
+    let ran = b.run(&["check-deps"]);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    b.write("ws/mid/tools/run.sh", "true\n");
+    b.write("ws/mid/a.sh", &format!("../{tool}\n"));
+    let ran = b.run(&["check-deps"]);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    fs::remove_dir_all(b.at("ws/mid/tools")).unwrap();
+    b.lists(&[("os", ""), ("mid", "needs = [\"os\"]\n"), ("absent", "")]);
+    let ran = b.run(&["check-deps"]);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    b.write("ws/mid/a.sh", "../absent/thing\n");
+    none(
+        caught(&b.run(&["check-deps"]), "reaches absent/thing")
+            .into_iter()
+            .collect(),
+    );
 }
 
 #[test]
@@ -368,4 +383,21 @@ fn a_fork_keeps_the_sources_its_upstream_chose() {
     shop.0.lists(&[("low", ""), ("mid", fork)]);
     fs::remove_dir_all(shop.0.at("ws/high")).unwrap();
     shop.holds("check-deps");
+}
+
+#[test]
+fn a_target_cannot_be_built_from_another_repositorys_source() {
+    let shop = Shop::new("attack-target");
+    let mut missed = Vec::new();
+    for rest in [
+        "[[bin]]\nname = \"x\"\npath = \"../high/src/lib.rs\"\n",
+        "[dependencies]\n\n[[test]]\nname = \"x\"\npath = \"../high/src/lib.rs\"\n",
+    ] {
+        manifest(&shop.0, "mid", "mid", rest);
+        missed.extend(caught(&shop.0.run(&["check-deps"]), "reaches high/src"));
+    }
+    manifest(&shop.0, "mid", "mid", "[dependencies.high]\npath = \"../high\"\n");
+    let ran = shop.0.run(&["check-deps"]);
+    assert_eq!((ran.code, ran.out.matches("ERROR").count()), (1, 1), "{}", ran.out);
+    none(missed);
 }

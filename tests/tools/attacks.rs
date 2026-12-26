@@ -1,0 +1,256 @@
+use crate::bench::{Bench, Ran, git};
+use std::fs;
+
+const COMMIT: &str = "0000000000000000000000000000000000000000";
+const LISTED: [&str; 3] = ["low", "mid", "high"];
+
+struct Shop(Bench);
+
+fn manifest(b: &Bench, dir: &str, name: &str, rest: &str) {
+    let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n");
+    b.write(&format!("ws/{dir}/Cargo.toml"), &(head + rest));
+    b.write(&format!("ws/{dir}/src/lib.rs"), "\n");
+}
+
+impl Shop {
+    fn new(name: &str) -> Shop {
+        let mut b = Bench::new(name);
+        b.env = crate::bench::rust_homes();
+        let pin = format!("commit = \"{COMMIT}\"\n");
+        b.lists(&[
+            ("low", &format!("{pin}publishes = [\"offered\"]\n")),
+            ("mid", &format!("{pin}needs = [\"low\"]\n")),
+            ("high", &format!("{pin}needs = [\"low\", \"mid\"]\n")),
+        ]);
+        b.write(
+            "ws/spec/UNSAFE_MODULES.md",
+            "| Repo | Path | Why |\n| --- | --- | --- |\n| mid | `src/ok.rs` | x |\n",
+        );
+        b.write("ws/mid/src/ok.rs", "\n");
+        b.write(
+            "ws/spec/SPEC.md",
+            "- **Vendored external crate allowlist (x):**\n  - *Host:* `loom`.\n- **Other:** `serde`\n",
+        );
+        manifest(&b, "low", "offered", "");
+        manifest(&b, "low/hidden", "hidden", "");
+        manifest(&b, "mid", "mid", "");
+        manifest(&b, "high", "high", "");
+        b.write("ws/high/tools/run.sh", "true\n");
+        for repo in LISTED {
+            git(&b.at("ws").join(repo), &["init", "-q"]);
+            git(&b.at("ws").join(repo), &["add", "-A"]);
+        }
+        Shop(b)
+    }
+
+    fn holds(&self, tool: &str) {
+        let ran = self.0.run(&[tool]);
+        assert_eq!(ran.code, 0, "{tool}: {}", ran.out);
+    }
+
+    fn mid(&self, file: &str, text: &str) {
+        self.0.write(&format!("ws/mid/{file}"), text);
+    }
+
+    fn gone(&self, file: &str) {
+        fs::remove_file(self.0.at(&format!("ws/mid/{file}"))).unwrap();
+    }
+}
+
+fn caught(ran: &Ran, what: &str) -> Option<String> {
+    let seen = ran.code != 0 && ran.out.lines().any(|l| l.contains("ERROR") && l.contains(what));
+    (!seen).then(|| format!("{what} was missed: {}", ran.out))
+}
+
+fn none(missed: Vec<String>) {
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn unsafe_code_is_found_however_it_is_written() {
+    let shop = Shop::new("attack-unsafe");
+    shop.holds("check-unsafe");
+    let hidden = [
+        "fn a() { let _ = 1 / @ { b() }; }",
+        "fn a() { p(\"http://x\"); @ { b() } }",
+        "fn a() { @\n{ b() } }",
+        "fn a() { @\t{ b() } }",
+        "fn a() { p('\"'); @ { b() } }",
+        "@  impl Send for A {}",
+        "@ extern \"C\" { fn a(); }",
+        "#[@(no_mangle)]\nfn a() {}",
+        "@ trait T {}",
+    ];
+    let mut missed = Vec::new();
+    for (n, code) in hidden.iter().enumerate() {
+        let file = format!("src/u{n}.rs");
+        shop.mid(&file, &code.replace('@', "unsafe"));
+        missed.extend(caught(&shop.0.run(&["check-unsafe"]), &file));
+        shop.gone(&file);
+    }
+    none(missed);
+    for plain in [
+        "pub unsafe fn a() {}",
+        "type A = unsafe extern \"C\" fn();",
+        "const A: &str = \"unsafe { }\";",
+        "#![forbid(unsafe_code)]",
+    ] {
+        shop.mid("src/plain.rs", plain);
+        shop.holds("check-unsafe");
+    }
+}
+
+#[test]
+fn a_comment_is_found_in_every_kind_of_file_and_a_kind_nobody_reads_is_refused() {
+    let shop = Shop::new("attack-comments");
+    shop.holds("rules");
+    let slash = "fn a() {} // x\n";
+    let mut missed = Vec::new();
+    for (file, text) in [
+        ("a.rs", "#[cfg_attr(all(), doc = \"x\")]\nfn a() {}\n"),
+        ("b.RS", slash),
+        ("c.wgsl", slash),
+        ("d.js", slash),
+        ("e.s", "nop # x\n"),
+        ("f.cmake", "a() # x\n"),
+        ("g.flags", "# x\n"),
+        ("h.service", "# x\n"),
+        ("Makefile", "a: # x\n"),
+        ("Dockerfile", "# x\n"),
+        ("tool", "#!/bin/bash -eu\ntrue # x\n"),
+        ("other", "#!/usr/bin/awk -f\n# x\n"),
+    ] {
+        shop.mid(file, text);
+        missed.extend(caught(&shop.0.run(&["rules"]), &format!("mid/{file}")));
+        shop.gone(file);
+    }
+    fs::write(shop.0.at("ws/mid/latin.rs"), b"fn a() {} // \xe9\n").unwrap();
+    missed.extend(caught(&shop.0.run(&["rules"]), "mid/latin.rs"));
+    shop.gone("latin.rs");
+    none(missed);
+    for (file, text) in [("seed", "# not code\n"), ("a.json", "{}\n"), ("a.patch", "+// x\n")] {
+        shop.mid(file, text);
+        shop.holds("rules");
+    }
+}
+
+#[test]
+fn a_dependency_cannot_get_round_what_a_repository_publishes() {
+    let shop = Shop::new("attack-deps");
+    shop.holds("check-deps");
+    let mut missed = Vec::new();
+    for (rest, what) in [
+        (
+            "[dependencies]\nhidden = { git = \"https://example.invalid/mirror/low\" }\n",
+            "mirror/low",
+        ),
+        ("[dependencies]\nserde = \"1\"\n", "serde"),
+        (
+            "[dependencies]\noffered = { path = \"../low\" }\n\n[patch.crates-io]\nhidden = { path = \"../low/hidden\" }\n",
+            "hidden",
+        ),
+    ] {
+        manifest(&shop.0, "mid", "mid", rest);
+        missed.extend(caught(&shop.0.run(&["check-deps"]), what));
+    }
+    manifest(&shop.0, "mid", "mid", "[dev-dependencies]\nloom = \"0.7\"\n");
+    shop.holds("check-deps");
+    shop.mid("sub/Cargo.toml", "not toml [");
+    missed.extend(caught(&shop.0.run(&["check-deps"]), "sub/Cargo.toml"));
+    shop.gone("sub/Cargo.toml");
+    for text in [
+        "#[path = \"../../low/hidden/src/lib.rs\"]\nmod p;\n",
+        "const A: &[u8] = include_bytes!(\"../../low/hidden/Cargo.toml\");\n",
+    ] {
+        shop.mid("src/reach.rs", text);
+        missed.extend(caught(&shop.0.run(&["check-deps"]), "src/reach.rs"));
+        shop.gone("src/reach.rs");
+    }
+    none(missed);
+}
+
+#[test]
+fn a_call_into_a_repository_above_is_found_whether_or_not_it_is_cloned() {
+    let shop = Shop::new("attack-calls");
+    let mut missed = Vec::new();
+    for cloned in [true, false] {
+        if !cloned {
+            fs::remove_dir_all(shop.0.at("ws/high")).unwrap();
+        }
+        shop.holds("check-deps");
+        for call in [
+            "\"$WS/high/tools/run.sh\"",
+            "\"$ROOT\"/high/tools/run.sh",
+            "../high/tools/run.sh",
+            concat!("git clone https://github.com/project-", "silica/high"),
+        ] {
+            shop.mid("x.sh", call);
+            let what = format!(
+                "mid/x.sh:1 reaches {}",
+                if call.contains("git") {
+                    "project-silica/high"
+                } else {
+                    "high"
+                }
+            );
+            missed.extend(caught(&shop.0.run(&["check-deps"]), &what).map(|m| format!("cloned {cloned}: {m}")));
+        }
+        fs::write(shop.0.at("ws/mid/x.sh"), b"\"$WS/high/tools/run.sh\" \xe9\n").unwrap();
+        missed.extend(caught(&shop.0.run(&["check-deps"]), "mid/x.sh:1"));
+        shop.gone("x.sh");
+    }
+    fs::rename(shop.0.at("ws/mid/.git"), shop.0.at("away")).unwrap();
+    missed.extend(caught(&shop.0.run(&["check-deps"]), "mid"));
+    none(missed);
+}
+
+#[test]
+fn a_document_names_only_what_exists() {
+    let shop = Shop::new("attack-docs");
+    git(&shop.0.at("ws"), &["init", "-q"]);
+    shop.0.write("ws/.gitignore", "/low/\n/mid/\n/high/\n/target/\n");
+    shop.0.write("ws/tools/here.sh", "true\n");
+    shop.0.write(
+        "ws/README.md",
+        "[s](spec/SPEC.md#x) [w](https://x.invalid) ./tools/here.sh\n",
+    );
+    shop.holds("check-docs");
+    let head = "| Repo | Path | Why |\n| --- | --- | --- |\n";
+    let mut missed = Vec::new();
+    for (file, text, what) in [
+        ("mid/new.md", format!("see {}/GONE.md\n", "spec"), "GONE.md"),
+        ("README.md", format!("see {}/GONE.md\n", "spec"), "GONE.md"),
+        (concat!("spec", "/S.md"), "see [s](GONE.md)\n".into(), "GONE.md"),
+        (
+            concat!("docs", "/T.md"),
+            format!("run ./{}/gone.sh\n", "tools"),
+            "gone.sh",
+        ),
+        (
+            concat!("docs", "/F.md"),
+            "```rust file=mid/src/ok.rs\n".into(),
+            "/F.md: line 1",
+        ),
+        (
+            "spec/UNSAFE_MODULES.md",
+            format!("{head}| mid | `src/gone.rs` | x |\n"),
+            "src/gone.rs",
+        ),
+        (
+            "spec/UNSAFE_MODULES.md",
+            format!("{head}| nobody | `x.rs` | x |\n"),
+            "nobody",
+        ),
+    ] {
+        let path = format!("ws/{file}");
+        let before = fs::read_to_string(shop.0.at(&path)).ok();
+        shop.0.write(&path, &text);
+        missed.extend(caught(&shop.0.run(&["check-docs"]), what).map(|m| format!("{file}: {m}")));
+        match before {
+            Some(text) => shop.0.write(&path, &text),
+            None => fs::remove_file(shop.0.at(&path)).unwrap(),
+        }
+    }
+    none(missed);
+    shop.holds("check-docs");
+}

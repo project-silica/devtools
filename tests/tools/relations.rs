@@ -30,25 +30,31 @@ fn workspace(name: &str) -> Bench {
             "[repos.base]\ngroup = \"core\"\ncommit = \"{COMMIT}\"\npublishes = [\"base-rt\"]\n\n\
              [repos.engine]\ngroup = \"core\"\ncommit = \"{COMMIT}\"\npublishes = [\"libsys\"]\nneeds = [\"base\"]\n\n\
              [repos.image]\ngroup = \"core\"\ncommit = \"{COMMIT}\"\nneeds = [\"base\", \"engine\"]\n\n\
-             [repos.media]\ngroup = \"products\"\ncommit = \"{COMMIT}\"\nneeds = [\"base\", \"engine\"]\n\n\
+             [repos.player]\ngroup = \"products\"\ncommit = \"{COMMIT}\"\nneeds = [\"base\", \"engine\"]\n\n\
              [repos.fork]\ngroup = \"toolchain\"\ncommit = \"{COMMIT}\"\nupstream = \"https://example.invalid/fork\"\nowned = [\"ours\"]\n"
         ),
     );
     package(&b, "ws/base", "base-rt", "");
     package(&b, "ws/engine", "libsys", "");
     package(&b, "ws/engine/private", "engine-abi", "");
-    package(&b, "ws/media", "media", "libsys = { path = \"../engine\" }");
+    package(&b, "ws/player", "player", "libsys = { path = \"../engine\" }");
     b.write("ws/image/tools/build.sh", "#!/bin/sh\ntrue\n");
     b.write("ws/fork/theirs/a.rs", "// upstream says why\nfn a() {}\n");
     b.write("ws/fork/ours/b.rs", "fn b() {}\n");
-    for repo in ["base", "engine", "image", "media", "fork"] {
+    for repo in ["base", "engine", "image", "player", "fork"] {
         repository(&b, repo);
     }
     b
 }
 
+const ALL: [&str; 6] = ["--group", "core", "--group", "products", "--group", "toolchain"];
+
+fn held(b: &Bench, tool: &str) -> crate::bench::Ran {
+    b.run(&[&[tool], &ALL[..]].concat())
+}
+
 fn refused(b: &Bench, tool: &str, says: &[&str]) {
-    let ran = b.run(&[tool]);
+    let ran = held(b, tool);
     assert_eq!(ran.code, 1, "{tool}: {}", ran.out);
     for s in says {
         assert!(ran.out.contains(s), "{tool}: no {s:?} in {}", ran.out);
@@ -58,16 +64,22 @@ fn refused(b: &Bench, tool: &str, says: &[&str]) {
 #[test]
 fn a_product_may_not_use_a_crate_another_repository_keeps_private() {
     let b = workspace("relations-private");
-    assert_eq!(b.run(&["check-deps"]).code, 0, "{}", b.run(&["check-deps"]).out);
-    package(&b, "ws/media", "media", "engine-abi = { path = \"../engine/private\" }");
-    refused(&b, "check-deps", &["media/media", "engine/engine-abi"]);
+    assert_eq!(held(&b, "check-deps").code, 0, "{}", held(&b, "check-deps").out);
+    package(
+        &b,
+        "ws/player",
+        "player",
+        "engine-abi = { path = \"../engine/private\" }",
+    );
+    refused(&b, "check-deps", &["player/player", "engine/engine-abi"]);
+    assert_eq!(b.run(&["check-deps"]).code, 0, "a group nobody asked for was judged");
 }
 
 #[test]
 fn no_repository_calls_a_tool_of_one_above_it() {
     let b = workspace("relations-calls");
-    b.write("ws/media/build.sh", "#!/bin/sh\n\"$WS/image/tools/build.sh\"\n");
-    refused(&b, "check-deps", &["media/build.sh:2", "image/tools"]);
+    b.write("ws/player/build.sh", "#!/bin/sh\n\"$WS/image/tools/build.sh\"\n");
+    refused(&b, "check-deps", &["player/build.sh:2", "image/tools"]);
 }
 
 #[test]
@@ -76,12 +88,17 @@ fn a_repository_the_workspace_does_not_list_is_an_error() {
     package(&b, "ws/stray", "stray", "");
     repository(&b, "stray");
     refused(&b, "check-deps", &["stray"]);
+    assert_eq!(
+        b.run(&["check-deps"]).code,
+        1,
+        "an unlisted repository is wrong in any group"
+    );
 }
 
 #[test]
 fn a_fork_is_held_to_the_rules_where_its_files_are_ours() {
     let b = workspace("relations-fork");
-    let ran = b.run(&["rules"]);
+    let ran = held(&b, "rules");
     assert_eq!(ran.code, 0, "{}", ran.out);
     b.write("ws/fork/ours/b.rs", "// why\nfn b() {}\n");
     refused(&b, "rules", &["fork/ours/b.rs:1"]);
@@ -91,8 +108,8 @@ fn a_fork_is_held_to_the_rules_where_its_files_are_ours() {
 fn a_product_is_held_to_the_interpreter_rule() {
     let b = workspace("relations-interpreter");
     b.write(
-        "ws/media/run.sh",
+        "ws/player/run.sh",
         &format!("#!/bin/sh\n{}3 x\n", ["pyth", "on"].concat()),
     );
-    refused(&b, "rules", &["media/run.sh:2"]);
+    refused(&b, "rules", &["player/run.sh:2"]);
 }

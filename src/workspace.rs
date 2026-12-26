@@ -1,4 +1,5 @@
-use crate::sha256;
+use crate::files::{entries, name};
+use crate::{Done, sha256, stop};
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -22,7 +23,6 @@ pub struct Repo {
     pub interpreter: Vec<String>,
     pub modules: Vec<String>,
     pub links: Vec<String>,
-    pub inside: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -64,7 +64,7 @@ fn list(value: &str) -> Option<Vec<String>> {
     inner.split(',').map(|part| text(part.trim())).collect()
 }
 
-fn plain_name(name: &str) -> bool {
+pub fn plain_name(name: &str) -> bool {
     let letter = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
     !name.is_empty() && name != "." && name != ".." && name.bytes().all(letter)
 }
@@ -81,7 +81,6 @@ impl Repo {
             "commit" => self.commit = self.commit.is_empty().then(|| text(value))??,
             "url" => self.url = self.url.is_empty().then(|| text(value))??,
             "upstream" => self.upstream = Some(self.upstream.is_none().then(|| text(value))??),
-            "inside" => self.inside = Some(self.inside.is_none().then(|| text(value))??),
             _ => {
                 let held = match key {
                     "needs" => &mut self.needs,
@@ -118,7 +117,7 @@ impl Repo {
             return Some(format!("{name} is no fork: all its files are ours (owned)"));
         }
         let paths = [&self.owned, &self.interpreter, &self.modules, &self.links];
-        let mut paths = paths.into_iter().flatten().chain(&self.inside);
+        let mut paths = paths.into_iter().flatten();
         paths
             .find(|p| !inner_path(p))
             .map(|p| format!("{name} names {p:?}, which is no path inside it"))
@@ -188,10 +187,6 @@ impl Manifest {
             if let Some(link) = repo.links.iter().find(|l| self.repo(last(l)).is_none()) {
                 return Err(format!("{FILE}: {name} links {link}, which is not listed"));
             }
-            let holder = repo.inside.as_deref().and_then(|i| i.split('/').next());
-            if let Some(holder) = holder.filter(|h| self.repo(h).is_none()) {
-                return Err(format!("{FILE}: {name} is inside {holder}, which is not listed"));
-            }
         }
         Ok(())
     }
@@ -257,12 +252,25 @@ impl Workspace {
     }
 
     pub fn dir(&self, repo: &Repo) -> PathBuf {
-        self.root.join(repo.inside.as_deref().unwrap_or(&repo.name))
+        self.root.join(&repo.name)
+    }
+
+    pub fn unlisted(&self) -> Vec<String> {
+        let dirs = entries(&self.root).into_iter().filter(|d| d.join(".git").exists());
+        let names = dirs.map(|d| name(&d));
+        names.filter(|n| self.manifest.repo(n).is_none()).collect()
     }
 
     pub fn cloned(&self) -> impl Iterator<Item = (&Repo, PathBuf)> {
         let all = self.manifest.repos.iter().map(|r| (r, self.dir(r)));
         all.filter(|(_, dir)| dir.join(".git").exists())
+    }
+
+    pub fn cloned_of(&self, groups: &[String]) -> Vec<(&Repo, PathBuf)> {
+        let wanted: Vec<&str> = self.of(groups).iter().map(|r| r.name.as_str()).collect();
+        self.cloned()
+            .filter(|(r, _)| wanted.contains(&r.name.as_str()))
+            .collect()
     }
 
     pub fn of(&self, groups: &[String]) -> Vec<&Repo> {
@@ -313,6 +321,25 @@ fn writable(dir: &Path) -> bool {
     fs::create_dir_all(dir).is_ok() && fs::write(&probe, b"").is_ok() && fs::remove_file(&probe).is_ok()
 }
 
+pub fn get(args: &[String]) -> Done {
+    let [what] = args else {
+        return stop("usage: dev get root|repos|<setting>|<repository>");
+    };
+    let workspace = Workspace::find()?;
+    match what.as_str() {
+        "root" => println!("{}", workspace.root.display()),
+        "repos" => workspace.manifest.repos.iter().for_each(|r| println!("{}", r.name)),
+        _ => {
+            let commit = workspace.manifest.repo(what).map(|r| r.commit.as_str());
+            match commit.or(workspace.manifest.setting(what)) {
+                Some(value) => println!("{value}"),
+                None => return stop(format!("the workspace has no {what}")),
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Manifest, with_pins};
@@ -340,7 +367,10 @@ mod tests {
         let (a, b) = (read.repo("a").unwrap(), read.repo(".b").unwrap());
         assert_eq!(
             (a.url.as_str(), &a.publishes[..]),
-            ("https://github.com/project-silica/a", &["x".to_string()][..])
+            (
+                concat!("https://github.com/project-", "silica/a"),
+                &["x".to_string()][..]
+            )
         );
         assert_eq!((b.needs.len(), b.owned.len()), (1, 2));
         assert_eq!(read.below(".b").into_iter().collect::<Vec<_>>(), ["a"]);
@@ -360,7 +390,6 @@ mod tests {
         refused(&listed("owned = [\"x\"]\n"), "is no fork");
         refused(&listed("interpreter = [\"../x\"]\n"), "no path inside it");
         refused(&listed("links = [\"src/b\"]\n"), "links src/b");
-        refused(&listed("inside = \"b/c\"\n"), "is inside b");
         refused(&format!("{0}{0}", listed("")), "listed twice");
         refused(&listed("").replace(PIN, "main"), "one whole commit");
         refused(&listed("").replace("core", "mine"), "in no group");

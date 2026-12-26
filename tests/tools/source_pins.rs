@@ -2,7 +2,7 @@ use crate::bench::{Bench, git};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SOURCES: [&str; 5] = ["toolchain", "llvm-project", "mlibc", "cargo", "compiler"];
+const SOURCES: [&str; 4] = ["toolchain", "llvm-project", "mlibc", "compiler"];
 const OURS: &str = "https://github.com/project-silica/";
 const SYNC: &[&str] = &["sync", "--group", "toolchain"];
 const PIN: &[&str] = &["pin", "--group", "toolchain"];
@@ -23,10 +23,7 @@ fn rest(repo: &str, pin: &str) -> String {
     let fork = format!("upstream = \"https://example.invalid/{repo}\"\nowned = [\"file\"]\n");
     let more = match repo {
         "toolchain" => "",
-        "cargo" => "inside = \"compiler/src/tools/cargo\"\n",
-        "compiler" => {
-            "modules = [\"library/backtrace\", \"src/tools/cargo\"]\nlinks = [\"src/llvm-project\", \"src/tools/cargo\"]\n"
-        }
+        "compiler" => "modules = [\"library/backtrace\", \"src/tools/cargo\"]\nlinks = [\"src/llvm-project\"]\n",
         _ => "",
     };
     format!("group = \"toolchain\"\ncommit = \"{pin}\"\n{fork}{more}")
@@ -39,7 +36,7 @@ impl Shop {
         let config = format!("[url \"file://{origin}/\"]\ninsteadOf = {OURS}\n[protocol \"file\"]\nallow = always\n");
         b.write(".gitconfig", &config);
         let mut rests: Vec<(&str, String)> = Vec::new();
-        for repo in ["backtrace"].iter().chain(&SOURCES) {
+        for repo in ["backtrace", "cargo"].iter().chain(&SOURCES) {
             let dir = b.at("origin").join(repo);
             fs::create_dir_all(&dir).unwrap();
             git(&dir, &["init", "-q"]);
@@ -61,8 +58,8 @@ impl Shop {
             let pin = git(&dir, &["rev-parse", "HEAD"]);
             if SOURCES.contains(repo) {
                 rests.push((repo, rest(repo, &pin)));
-                commit(&dir, "newer");
             }
+            commit(&dir, "newer");
         }
         let repos: Vec<(&str, &str)> = rests.iter().rev().map(|(r, t)| (*r, t.as_str())).collect();
         b.lists(&repos);
@@ -152,7 +149,7 @@ fn rusts_own_sources_are_checked_out_where_rust_pins_them() {
     git(&cargo, &["-c", &origin, "fetch", "-q", "origin", "main"]);
     git(&cargo, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
     shop.wrong(PIN, "compiler has modified or untracked files");
-    shop.wrong(CHECK, "cargo is at ");
+    shop.wrong(CHECK, "compiler/src/tools/cargo must be checked out");
     assert_eq!(fs::read_to_string(cargo.join("file")).unwrap(), "newer\n");
     git(&compiler, &[&update[..], &["src/tools/cargo"]].concat());
     fs::write(cargo.join("untracked"), "").unwrap();

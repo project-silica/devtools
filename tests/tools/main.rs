@@ -1,3 +1,4 @@
+mod attacks;
 mod bench;
 mod check_deps;
 mod check_docs;

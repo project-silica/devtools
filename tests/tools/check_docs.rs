@@ -67,6 +67,7 @@ fn a_document_that_is_named_exists() {
         "ws/engine/a.rs",
         &format!("fn a() {{}}\n`{gone}`\nspec/UNSAFE_MODULES.md\n"),
     );
+    b.write("ws/engine/engine/arch/hal.rs", "\n");
     b.write("ws/engine/vendor/x/y", &gone);
     for args in [&["init", "-q"][..], &["add", "a.rs", "vendor"]] {
         assert!(

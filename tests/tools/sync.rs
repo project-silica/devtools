@@ -292,3 +292,19 @@ fn an_argument_it_does_not_know_is_refused() {
     }
     assert!(!shop.at("alpha").exists());
 }
+
+#[test]
+fn a_clone_of_another_repository_is_refused_and_one_off_its_pin_is_named() {
+    let shop = Shop::synced("sync-origin");
+    let alpha = shop.at("alpha");
+    commit_file(&alpha);
+    let ran = shop.b.run(&["sync"]);
+    assert!(ran.code == 0 && ran.out.contains("sync: alpha is at "), "{}", ran.out);
+    git(&alpha, &["remote", "set-url", "origin", &shop.url("later")]);
+    shop.wrong(&[], 1, "alpha comes from ");
+}
+
+fn commit_file(dir: &Path) {
+    fs::write(dir.join("moved"), "m\n").unwrap();
+    commit(dir, "moved");
+}

@@ -1,4 +1,5 @@
 use crate::cargo::metadata;
+use crate::check_deps::plain_url;
 use crate::files::{Scratch, entries, put, replace};
 use crate::git::{git, quiet};
 use crate::pin::{faults, short};
@@ -44,10 +45,19 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, update: bool) -> Result<
         if quiet(&dir, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_none() {
             return Err(format!("{name} lacks pinned commit {pin}"));
         }
+        let origin = quiet(&dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+        if plain_url(&origin) != plain_url(url) {
+            return Err(format!("{name} comes from {origin:?}, not {url}"));
+        }
+        let head = quiet(&dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+        if head != *pin {
+            println!(
+                "sync: {name} is at {}, not its pin {} (left as it is)",
+                short(&head),
+                short(pin)
+            );
+        }
         return Ok(());
-    }
-    if repo.inside.is_some() {
-        return Err(format!("{name} comes with the repository it is inside"));
     }
     let taken = fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir());
     if taken || !entries(&dir).is_empty() {

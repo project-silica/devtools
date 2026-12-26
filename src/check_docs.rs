@@ -1,18 +1,23 @@
 use crate::files::{under, walk};
-use crate::workspace::Workspace;
+use crate::git::listed;
+use crate::rules::theirs;
+use crate::workspace::{Workspace, plain_name};
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+
+const TABLE: &str = "spec/UNSAFE_MODULES.md";
 
 pub fn run(args: &[String]) -> Done {
     if let Some(arg) = args.first() {
-        println!("usage: check-docs.sh");
+        println!("usage: dev check-docs");
         return stop(format!("unknown argument: {arg}"));
     }
     let workspace = Workspace::find()?;
     let mut bad = unsafe_modules(&workspace.root);
+    bad.extend(unsafe_paths(&workspace));
     bad.extend(copied_sources(&workspace.root));
+    bad.extend(references(&workspace.root, "workshop", &workspace.root));
     for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
         bad.extend(references(&workspace.root, &repo.name, &dir));
     }
@@ -57,8 +62,7 @@ fn unsafe_modules(root: &Path) -> Vec<String> {
             continue;
         }
         let (repo, path) = (cells[0], cells[1]);
-        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
-        if repo.is_empty() || !repo.bytes().all(plain) {
+        if !plain_name(repo) {
             bad.push(format!("{file}: line {number}: invalid repo name \"{repo}\""));
         }
         if path.split('`').nth(1).is_none_or(str::is_empty) || path.matches('`').count() < 2 {
@@ -103,8 +107,58 @@ fn copied_sources(root: &Path) -> Vec<String> {
                 }
             }
         }
+        if let Some((start, path, _)) = open {
+            bad.push(format!("{name}: line {start}: the block of {path} never ends"));
+        }
     });
     bad
+}
+
+fn unsafe_paths(workspace: &Workspace) -> Vec<String> {
+    let table = fs::read_to_string(workspace.root.join(TABLE)).unwrap_or_default();
+    let mut bad = Vec::new();
+    let rows = table.lines().filter(|l| l.starts_with('|')).map(cells);
+    for row in rows.filter(|r| r.len() > 2 && r[0] != "Repo" && !r[0].starts_with('-')) {
+        let Some(repo) = workspace.manifest.repo(row[0]) else {
+            if plain_name(row[0]) {
+                bad.push(format!("{TABLE}: {} is no repository of the workspace", row[0]));
+            }
+            continue;
+        };
+        let dir = workspace.dir(repo);
+        let files = if dir.join(".git").exists() {
+            listed(&dir, &[]).ok()
+        } else {
+            None
+        };
+        let Some(files) = files else { continue };
+        for path in row[1].split('`').skip(1).step_by(2) {
+            if !files.iter().any(|f| f.starts_with(path)) {
+                bad.push(format!("{TABLE}: {} has no {path}", row[0]));
+            }
+        }
+    }
+    bad
+}
+
+fn links(line: &str) -> Vec<&str> {
+    let targets = line.split("](").skip(1).filter_map(|l| l.split([')', ' ', '#']).next());
+    targets.filter(|t| !t.is_empty() && !t.contains(':')).collect()
+}
+
+fn tools(line: &str) -> Vec<&str> {
+    let part = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+    let mut named = Vec::new();
+    for (at, start) in line.match_indices("tools/") {
+        let rest = &line[at + start.len()..];
+        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let before = line[..at].strip_suffix("./").unwrap_or(&line[..at]);
+        let whole = !before.ends_with(|c: char| part(c) || "/.$}".contains(c));
+        if whole && end > 0 && rest[end..].starts_with(".sh") {
+            named.push(&line[at..at + start.len() + end + 3]);
+        }
+    }
+    named
 }
 
 fn documents_named(line: &str) -> Vec<&str> {
@@ -131,17 +185,15 @@ fn references(root: &Path, repo: &str, dir: &Path) -> Vec<String> {
     if !dir.join(".git").exists() {
         return Vec::new();
     }
-    let list = Command::new("git").args(["ls-files", "-z"]).current_dir(dir).output();
-    let list = match list {
-        Ok(list) if list.status.success() => String::from_utf8_lossy(&list.stdout).into_owned(),
-        _ => return vec![format!("{repo}: git cannot list its files")],
+    let list = match listed(dir, &[]) {
+        Ok(list) => list,
+        Err(why) => return vec![format!("{repo}: git cannot list its files: {why}")],
     };
+    let has_tools = root.join("tools").is_dir();
     let mut bad = Vec::new();
-    for file in list.split('\0').filter(|f| !f.is_empty() && !f.starts_with("vendor/")) {
+    for file in list.iter().filter(|f| !theirs(f)) {
         let path = dir.join(file);
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
-            continue;
-        }
+        let (guide, flow) = (file.ends_with(".md"), file.ends_with(".yml"));
         let Ok(bytes) = fs::read(&path) else { continue };
         if bytes.iter().take(8000).any(|b| *b == 0) {
             continue;
@@ -151,6 +203,13 @@ fn references(root: &Path, repo: &str, dir: &Path) -> Vec<String> {
                 if !root.join(doc).exists() && !dir.join(doc).exists() {
                     bad.push(format!("{repo}/{file}:{number}: names {doc}, which does not exist"));
                 }
+            }
+            let linked = links(line).into_iter().filter(|_| guide);
+            let linked = linked.filter(|l| !path.with_file_name("").join(l).exists());
+            let called = tools(line).into_iter().filter(|_| has_tools && (guide || flow));
+            let called = called.filter(|t| !root.join(t).exists() && !dir.join(t).exists());
+            for gone in linked.chain(called) {
+                bad.push(format!("{repo}/{file}:{number}: names {gone}, which does not exist"));
             }
         }
     }

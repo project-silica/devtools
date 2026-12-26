@@ -56,14 +56,28 @@ impl Shop {
         commit.trim_end_matches('"').to_string()
     }
 
+    fn run(&self, args: &[&str]) -> crate::bench::Ran {
+        for repo in CLONED
+            .iter()
+            .chain(&["later"])
+            .filter(|r| self.dir(r).join(".git/refs/heads/main").exists())
+        {
+            git(
+                &self.dir(repo),
+                &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
+            );
+        }
+        self.0.run(&[&["pin"], args].concat())
+    }
+
     fn right(&self, args: &[&str], last: &str) {
-        let ran = self.0.run(&[&["pin"], args].concat());
+        let ran = self.run(args);
         assert_eq!((ran.code, ran.out.lines().last()), (0, Some(last)), "{}", ran.out);
     }
 
     fn wrong(&self, args: &[&str], code: i32, says: &[&str]) {
         let before = self.text();
-        let ran = self.0.run(&[&["pin"], args].concat());
+        let ran = self.run(args);
         assert_eq!(ran.code, code, "{}", ran.out);
         let errors: Vec<&str> = ran.out.lines().filter(|l| l.starts_with("ERROR: pin: ")).collect();
         assert_eq!(errors.len(), says.len(), "{}", ran.out);
@@ -168,4 +182,33 @@ fn a_check_names_each_clone_that_is_not_its_pin() {
     fs::create_dir(&idl).unwrap();
     git(&idl, &["init", "-q"]);
     shop.wrong(&["--check"], 1, &["idl is at , pinned "]);
+}
+
+#[test]
+fn a_commit_nobody_published_is_no_pin() {
+    let shop = Shop::new("pin-unpublished");
+    shop.right(&[], "PIN: spec idl .github");
+    let before = shop.text();
+    commit(&shop.dir("idl"), "only here");
+    let ran = shop.0.run(&["pin"]);
+    assert!(ran.code == 1 && ran.out.contains("idl's main"), "{}", ran.out);
+    assert_eq!(shop.text(), before);
+    shop.right(&[], "PIN: idl");
+}
+
+#[test]
+fn a_change_hidden_from_git_is_no_clean_clone() {
+    let shop = Shop::new("pin-hidden");
+    shop.right(&[], "PIN: spec idl .github");
+    for how in ["--assume-unchanged", "--skip-worktree"] {
+        git(&shop.dir("idl"), &["update-index", how, "f"]);
+        fs::write(shop.dir("idl").join("f"), "changed\n").unwrap();
+        shop.wrong(&["--check"], 1, &["idl: f is hidden"]);
+        git(
+            &shop.dir("idl"),
+            &["update-index", &how.replacen("--", "--no-", 1), "f"],
+        );
+        git(&shop.dir("idl"), &["checkout", "-q", "--", "f"]);
+    }
+    shop.right(&["--check"], "PIN: CHECK OK");
 }

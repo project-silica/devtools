@@ -44,7 +44,7 @@ fn everywhere(workspace: &Workspace) -> Vec<String> {
 fn elsewhere(workspace: &Workspace, path: &Path) -> bool {
     let to = plain(path);
     let name = under(&to, &workspace.root).iter().next().unwrap_or_default();
-    let repo = workspace.manifest.repos.iter().find(|r| name == r.name.as_str());
+    let repo = workspace.manifest.repos.iter().find(|r| name == r.place());
     repo.is_some_and(|r| !workspace.dir(r).join(".git").exists())
 }
 

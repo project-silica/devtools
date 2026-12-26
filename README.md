@@ -2,12 +2,12 @@
 
 The tools every Silica repository shares. Standard library only, and it depends on no other repository.
 
-`workspace.toml`, at the root of the workshop, lists each repository with its commit, what it needs, which crates it publishes and, for a fork, which files are ours. Every tool here reads that file and nothing else says the same thing twice.
+`workspace.toml`, at the root of the workshop, lists each repository with its commit, where it is cloned if not at its name (`path`), what it needs, which crates it publishes and, for a fork, which files are ours. Every tool here reads that file and nothing else says the same thing twice.
 
 | Command | What it does |
 | --- | --- |
 | `dev sync [--update] [--branch B] [--group G \| repository]` | Clones what is missing, or one repository and what it needs, each at its pin, or at its branch `B` where it has one. Never moves a clone that is there. |
-| `dev pin [--check] [--group G]` | Pins each clone at its `main`, or names every clone that is not its pin. |
+| `dev pin [--check] [--group G]` | Pins each clone at its `main`, or names every clone that is not its pin and every pin that is not on its `main`. |
 | `dev landed [--remote]` | Names every branch, worktree and change that is not on `main`. |
 | `dev rules [--strip] [repository]` | No comments and no other interpreter. In a fork, only in our files, which keep the Mozilla licence notice they open with. |
 | `dev test [repository]` | Everything one repository must hold by itself: format, lints, tests, rules, `unsafe`, dependencies, documents and, for `idl`, protocols. No guest, no image. |

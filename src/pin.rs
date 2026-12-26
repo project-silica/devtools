@@ -81,6 +81,10 @@ pub fn faults(workspace: &Workspace, repo: &Repo) -> Vec<String> {
     if head != repo.commit {
         wrong.push(format!("{name} is at {}, pinned {}", short(&head), short(&repo.commit)));
     }
+    let known = head == repo.commit && quiet(&dir, &["rev-parse", "--verify", PUBLISHED]).is_some();
+    if known && !published(&dir, &repo.commit) {
+        wrong.push(format!("{name}'s pin {} is not on its main", short(&repo.commit)));
+    }
     wrong.extend(unclean(name, &dir));
     let pin = |to: &str| workspace.manifest.repo(to).map(|r| r.commit.clone());
     wrong.extend(links(repo, &dir, &pin));

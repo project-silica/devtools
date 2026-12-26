@@ -212,3 +212,20 @@ fn a_change_hidden_from_git_is_no_clean_clone() {
     }
     shop.right(&["--check"], "PIN: CHECK OK");
 }
+
+#[test]
+fn a_pin_that_never_reached_main_is_named() {
+    let shop = Shop::new("pin-sideways");
+    shop.right(&[], "PIN: spec idl .github");
+    let idl = shop.dir("idl");
+    git(&idl, &["checkout", "-qb", "side"]);
+    commit(&idl, "side");
+    let side = git(&idl, &["rev-parse", "HEAD"]);
+    let text = shop.text().replace(&shop.main("idl"), &side);
+    shop.0.write(FILE, &text);
+    shop.wrong(
+        &["--check"],
+        1,
+        &[&format!("idl's pin {} is not on its main", &side[..12])],
+    );
+}

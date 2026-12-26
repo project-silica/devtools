@@ -12,6 +12,7 @@ const HOME: &str = "https://github.com/project-silica";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Repo {
     pub name: String,
+    pub path: String,
     pub group: String,
     pub commit: String,
     pub url: String,
@@ -79,6 +80,7 @@ impl Repo {
         match key {
             "group" => self.group = self.group.is_empty().then(|| text(value))??,
             "commit" => self.commit = self.commit.is_empty().then(|| text(value))??,
+            "path" => self.path = self.path.is_empty().then(|| text(value))??,
             "url" => self.url = self.url.is_empty().then(|| text(value))??,
             "upstream" => self.upstream = Some(self.upstream.is_none().then(|| text(value))??),
             _ => {
@@ -99,10 +101,17 @@ impl Repo {
         Some(())
     }
 
+    pub fn place(&self) -> &str {
+        if self.path.is_empty() { &self.name } else { &self.path }
+    }
+
     fn fault(&self) -> Option<String> {
         let name = &self.name;
         if !plain_name(name) {
             return Some(format!("{name:?} is no name of a repository"));
+        }
+        if !self.path.is_empty() && !plain_name(&self.path) {
+            return Some(format!("{name} cannot be cloned at {:?}", self.path));
         }
         if !GROUPS.contains(&self.group.as_str()) {
             return Some(format!("{name} is in no group (one of {})", GROUPS.join(", ")));
@@ -178,6 +187,10 @@ impl Manifest {
         }
         for repo in &self.repos {
             let name = &repo.name;
+            let taken = |r: &&Repo| r.name != *name && r.place() == repo.place();
+            if let Some(other) = self.repos.iter().find(taken) {
+                return Err(format!("{FILE}: {name} and {} are cloned at one path", other.name));
+            }
             if let Some(other) = repo.needs.iter().find(|n| self.repo(n).is_none()) {
                 return Err(format!("{FILE}: {name} needs {other}, which is not listed"));
             }
@@ -252,7 +265,7 @@ impl Workspace {
     }
 
     pub fn dir(&self, repo: &Repo) -> PathBuf {
-        self.root.join(&repo.name)
+        self.root.join(repo.place())
     }
 
     pub fn only(&self, args: &[String]) -> Option<&Repo> {
@@ -263,7 +276,9 @@ impl Workspace {
     pub fn unlisted(&self) -> Vec<String> {
         let dirs = entries(&self.root).into_iter().filter(|d| d.join(".git").exists());
         let names = dirs.map(|d| name(&d));
-        names.filter(|n| self.manifest.repo(n).is_none()).collect()
+        names
+            .filter(|n| !self.manifest.repos.iter().any(|r| r.place() == n))
+            .collect()
     }
 
     pub fn cloned(&self) -> impl Iterator<Item = (&Repo, PathBuf)> {
@@ -403,6 +418,11 @@ mod tests {
         refused(&listed("group = \"core\"\n"), "not understood");
         refused(&listed("needs = [\"b\"]\n"), "needs b, which is not listed");
         refused(&listed("needs = [\"a\"]\n"), "needs itself");
+        for path in ["..", "x/y", "/x", "X"] {
+            refused(&listed(&format!("path = \"{path}\"\n")), "cannot be cloned at");
+        }
+        let other = listed("path = \"a\"\n").replace("repos.a", "repos.b");
+        refused(&format!("{}{other}", listed("")), "are cloned at one path");
         refused(&listed("needs = [\"a\"\n"), "a list without its end");
         refused(&listed("# why\n"), "no setting");
         refused(&listed("upstream = \"u\"\n"), "names no files as ours");

@@ -316,16 +316,6 @@ impl Workspace {
         self.manifest.setting(key).unwrap_or_default()
     }
 
-    pub fn milestone(&self) -> Result<u32, String> {
-        let text = match env::var("SILICA_MILESTONE").ok().filter(|v| !v.is_empty()) {
-            Some(text) => text,
-            None => fs::read_to_string(self.root.join("MILESTONE")).unwrap_or("0".into()),
-        };
-        let text = text.trim();
-        text.parse()
-            .map_err(|_| format!("the milestone {text:?} is not a number"))
-    }
-
     pub fn out(&self) -> Result<Out, String> {
         let mut dir = self.root.join("target");
         if !writable(&dir) {

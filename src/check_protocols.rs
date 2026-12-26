@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 
 pub const PROTOCOLS: &str = "protocols/silica";
 pub const REPO: &str = "idl";
-const FROZEN_FROM: u32 = 9;
 
 pub fn run(args: &[String]) -> Done {
     if let Some(arg) = args.first() {
@@ -18,7 +17,7 @@ pub fn run(args: &[String]) -> Done {
     let out = workspace.out()?;
     let idl = workspace.root.join(REPO);
     let pins = pins(&workspace)?;
-    let retire = milestone(&workspace.root)? < FROZEN_FROM;
+    let retire = workspace.setting("stable").is_empty();
     let scratch = Scratch::new(&out.dir.join("runs"), "idl-compat")?;
     let compiler = compiler(&workspace, &out, &idl)?;
     let mut current = Vec::new();
@@ -54,7 +53,11 @@ pub fn run(args: &[String]) -> Done {
         if count == 0 {
             return stop(format!("no published protocols at {pin}"));
         }
-        let allowed = if retire { " (retirements allowed until M9)" } else { "" };
+        let allowed = if retire {
+            " (retirements allowed until the first stable release)"
+        } else {
+            ""
+        };
         println!("protocols: {count} compatible with {pin}{allowed}");
     }
     Ok(())
@@ -70,18 +73,6 @@ fn pins(workspace: &Workspace) -> Result<Vec<String>, String> {
         return Err(format!("{FILE} lists no {REPO}"));
     }
     Ok(pins)
-}
-
-fn read(file: &Path) -> Result<String, String> {
-    fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))
-}
-
-fn milestone(root: &Path) -> Result<u32, String> {
-    let file = root.join("MILESTONE");
-    let digits: String = read(&file)?.chars().filter(char::is_ascii_digit).collect();
-    digits
-        .parse()
-        .map_err(|_| format!("no milestone in {}", file.display()))
 }
 
 fn succeeds(command: &mut Command) -> Done {

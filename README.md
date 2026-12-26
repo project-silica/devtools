@@ -6,7 +6,7 @@ The tools every Silica repository shares. Standard library only, and it depends 
 
 | Command | What it does |
 | --- | --- |
-| `dev sync [--update] [--group G]` | Clones what is missing, each at its pin. Never moves a clone that is there. |
+| `dev sync [--update] [--branch B] [--group G]` | Clones what is missing, each at its pin, or at its branch `B` where it has one. Never moves a clone that is there. |
 | `dev pin [--check] [--group G]` | Pins each clone at its `main`, or names every clone that is not its pin. |
 | `dev landed [--remote]` | Names every branch, worktree and change that is not on `main`. |
 | `dev rules [--strip] [repository]` | No comments and no other interpreter. In a fork, only in our files. |

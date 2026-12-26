@@ -81,13 +81,19 @@ pub struct Package {
     pub uses: Vec<PathBuf>,
     pub service: Option<Service>,
     pub checks: Vec<String>,
-    guests: Vec<(String, Json)>,
+    pub guests: Vec<(String, Json)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tests {
     Named(Vec<String>),
     Announced(Line),
+}
+
+impl Default for Tests {
+    fn default() -> Tests {
+        Tests::Named(Vec::new())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,12 +103,13 @@ pub struct Say {
     pub most: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Ends {
+    #[default]
     InOrder,
     Until(Line),
     Refused,
-    PoweredOff,
+    ShutDown,
     Stopped,
     StillRunning,
 }
@@ -123,7 +130,7 @@ pub struct Disk {
     pub in_memory: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Boot {
     pub name: String,
     pub root: String,
@@ -152,7 +159,7 @@ pub struct Boot {
     pub port_typed: Vec<(Line, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Test {
     pub name: String,
     pub repo: String,
@@ -426,11 +433,11 @@ fn ends(json: &Json) -> Result<Ends, String> {
         (Some(line), None) => Line::read(line).map(Ends::Until),
         (None, None | Some("in order")) => Ok(Ends::InOrder),
         (None, Some("refused")) => Ok(Ends::Refused),
-        (None, Some("powered off")) => Ok(Ends::PoweredOff),
+        (None, Some("shut down")) => Ok(Ends::ShutDown),
         (None, Some("stopped")) => Ok(Ends::Stopped),
         (None, Some("still running")) => Ok(Ends::StillRunning),
         (None, Some(other)) => Err(format!(
-            "ends is {other:?}, and a guest ends \"in order\", \"refused\", \"powered off\", \"stopped\" or \
+            "ends is {other:?}, and a guest ends \"in order\", \"refused\", \"shut down\", \"stopped\" or \
              \"still running\""
         )),
     }
@@ -484,6 +491,12 @@ impl Boot {
         let program = |name: &str| all.iter().any(|p| p.programs.iter().any(|b| b == name));
         if !program(&self.root) {
             return Some(format!("no program is named {} (root)", self.root));
+        }
+        if self.root != INIT && self.ends == Ends::ShutDown {
+            return Some(format!(
+                "only {INIT} shuts a machine down, and the root task is {}",
+                self.root
+            ));
         }
         if self.root != INIT && !self.checks.is_empty() {
             return Some(format!(

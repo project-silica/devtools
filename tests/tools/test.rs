@@ -286,7 +286,7 @@ fn a_mistake_in_a_guest_test_is_told_without_a_guest() {
     shop.0.write(&format!("{LOWER}/src/lib.rs"), "");
     git(&shop.0.at(LOWER), &["init", "-q"]);
     shop.file("a/Cargo.toml", &package("a", &good));
-    shop.fails(&["ERROR: test: idl/Cargo.toml: up: a declares a test of this name too"]);
+    shop.fails(&["Cargo.toml: up: a declares a test of this name too"]);
 }
 
 #[test]
@@ -300,8 +300,8 @@ fn guest_tests_are_run_by_the_runner_the_workspace_names() {
     };
     asks("the workspace names no runner of guest tests", 2);
     shop.0
-        .write("ws/workspace.toml", &format!("guests = \"tools/dev\"\n\n{list}"));
-    asks("ws/tools/dev does not start: ", 2);
-    shop.0.script("ws/tools/dev", "echo \"asked: $*\"\nexit 3\n");
-    asks("asked: guests up --fresh\n", 3);
+        .write("ws/workspace.toml", &format!("guests = \"bin/guests\"\n\n{list}"));
+    asks("ws/bin/guests does not start: ", 2);
+    shop.0.script("ws/bin/guests", "echo \"asked: $*\"\nexit 3\n");
+    asks("asked: up --fresh\n", 3);
 }

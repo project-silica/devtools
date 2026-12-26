@@ -383,7 +383,13 @@ impl Repos<'_> {
             ));
         }
         let published = offered.is_some_and(|r| r.publishes.iter().any(|p| p == name));
-        (!published).then(|| format!("{from}/{package} depends on {to}/{name}, which {to} keeps private {LAW}"))
+        if !published {
+            return Some(format!(
+                "{from}/{package} depends on {to}/{name}, which {to} keeps private {LAW}"
+            ));
+        }
+        let ships = repo.tests_with.contains(&to) && dependency.text("kind") != Some("dev");
+        ships.then(|| format!("{from}/{package} depends on {to}/{name}, and {from} uses {to} in its tests only {LAW}"))
     }
 }
 

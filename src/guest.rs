@@ -68,6 +68,11 @@ pub struct Test {
     booted: u32,
 }
 
+pub struct End {
+    pub held: Held,
+    pub lines: Vec<String>,
+}
+
 pub struct Guest {
     run: Child,
     stem: PathBuf,
@@ -76,6 +81,10 @@ pub struct Guest {
 
 fn given(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("{name} is not set: a guest's program is started by dev test --guest"))
+}
+
+fn wanted(line: &str) -> Line {
+    Line::read(line).unwrap_or_else(|why| panic!("{why}"))
 }
 
 impl Test {
@@ -126,7 +135,7 @@ impl Test {
         self.booted += 1;
         let part = format!("{guest}.{}", self.booted);
         let (stem, log) = (self.dir.join(&part), beside(&self.logs, &part));
-        let run = File::create(beside(&log, "run")).and_then(|told| {
+        let run = File::create(beside(&stem, "run")).and_then(|told| {
             let mut run = self.command("guest-boot");
             run.args([guest, &part])
                 .args(with.iter().map(|(k, v)| format!("{k}={v}")));
@@ -153,7 +162,7 @@ impl Guest {
     }
 
     pub fn until(&mut self, line: &str) -> Held {
-        let wanted = Line::read(line).unwrap_or_else(|why| panic!("{why}"));
+        let wanted = wanted(line);
         let mut seen = 0;
         loop {
             let over = !matches!(self.run.try_wait(), Ok(None));
@@ -176,15 +185,29 @@ impl Guest {
         File::create(&told).unwrap_or_else(|e| panic!("cannot write {}: {e}", told.display()));
     }
 
-    pub fn ended(mut self) -> Held {
+    pub fn ended(mut self) -> End {
         let _ = self.run.wait();
         let verdict = Verdict::read(&self.stem);
         let verdict = verdict.unwrap_or_else(|| {
-            let told = fs::read_to_string(self.log.with_extension("run")).unwrap_or_default();
+            let told = fs::read_to_string(beside(&self.stem, "run")).unwrap_or_default();
             panic!("the guest was not judged: {}", told.trim_end())
         });
         assert!(verdict.bad.is_empty(), "{}: {}", verdict.guest, verdict.bad.join("; "));
-        verdict.held
+        End {
+            held: verdict.held,
+            lines: self.lines(),
+        }
+    }
+}
+
+impl End {
+    pub fn last(&self, line: &str) -> Held {
+        let wanted = wanted(line);
+        let held = self.lines.iter().rev().find_map(|said| {
+            let mut held = Held::new();
+            wanted.fits(said, &mut held).then_some(held)
+        });
+        held.unwrap_or_else(|| panic!("the guest never said: {line}"))
     }
 }
 

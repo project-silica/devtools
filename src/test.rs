@@ -109,8 +109,7 @@ fn guests(workspace: &Workspace, args: &[String]) -> Done {
     }
     let runner = workspace.root.join(runner);
     let mut run = Command::new(&runner);
-    run.arg(GUESTS).args(args).env("SILICA_WS", &workspace.root);
-    let why = run.exec();
+    let why = run.args(args).env("SILICA_WS", &workspace.root).exec();
     stop(format!(
         "{} does not start: {why} (the repository it is in must be cloned: dev sync)",
         runner.display()

@@ -1,5 +1,6 @@
 use crate::files::{entries, name};
-use crate::{Done, sha256, stop};
+use crate::git::quiet;
+use crate::{Done, Stop, groups, sha256, stop};
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "workspace.toml";
 pub const GROUPS: [&str; 3] = ["core", "products", "toolchain"];
 const HOME: &str = "https://github.com/project-silica";
+const NAMED: &str = ":(icase)*silica*";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Repo {
@@ -21,7 +23,9 @@ pub struct Repo {
     pub apart: Vec<String>,
     pub tests_with: Vec<String>,
     pub upstream: Option<String>,
+    pub base: Option<String>,
     pub owned: Vec<String>,
+    pub taken: Vec<String>,
     pub interpreter: Vec<String>,
     pub modules: Vec<String>,
     pub links: Vec<String>,
@@ -84,6 +88,7 @@ impl Repo {
             "path" => self.path = self.path.is_empty().then(|| text(value))??,
             "url" => self.url = self.url.is_empty().then(|| text(value))??,
             "upstream" => self.upstream = Some(self.upstream.is_none().then(|| text(value))??),
+            "base" => self.base = Some(self.base.is_none().then(|| text(value))??),
             _ => {
                 let held = match key {
                     "needs" => &mut self.needs,
@@ -91,6 +96,7 @@ impl Repo {
                     "apart" => &mut self.apart,
                     "tests_with" => &mut self.tests_with,
                     "owned" => &mut self.owned,
+                    "taken" => &mut self.taken,
                     "interpreter" => &mut self.interpreter,
                     "modules" => &mut self.modules,
                     "links" => &mut self.links,
@@ -107,6 +113,11 @@ impl Repo {
         if self.path.is_empty() { &self.name } else { &self.path }
     }
 
+    pub fn ours(&self) -> Vec<String> {
+        let named = self.upstream.iter().map(|_| NAMED.to_string());
+        named.chain(self.owned.iter().cloned()).collect()
+    }
+
     fn fault(&self) -> Option<String> {
         let name = &self.name;
         if !plain_name(name) {
@@ -121,13 +132,16 @@ impl Repo {
         if !is_commit(&self.commit) {
             return Some(format!("{name} needs one whole commit"));
         }
-        if self.upstream.is_some() && self.owned.is_empty() {
-            return Some(format!("{name} is a fork and names no files as ours (owned)"));
+        let fork = [&self.owned, &self.taken].iter().any(|p| !p.is_empty()) || self.base.is_some();
+        if self.upstream.is_none() && fork {
+            return Some(format!(
+                "{name} is no fork: all its files are ours (owned, taken, base)"
+            ));
         }
-        if self.upstream.is_none() && !self.owned.is_empty() {
-            return Some(format!("{name} is no fork: all its files are ours (owned)"));
+        if self.base.as_ref().is_some_and(|b| !is_commit(b)) {
+            return Some(format!("{name} stands on one whole commit of its upstream (base)"));
         }
-        let paths = [&self.owned, &self.interpreter, &self.modules, &self.links];
+        let paths = [&self.owned, &self.taken, &self.interpreter, &self.modules, &self.links];
         let mut paths = paths.into_iter().flatten();
         paths
             .find(|p| !inner_path(p))
@@ -249,6 +263,10 @@ pub fn with_pins(text: &str, pins: &[(String, String)]) -> String {
     new
 }
 
+pub fn whole(dir: &Path) -> bool {
+    quiet(dir, &["config", "--get", "core.sparseCheckout"]).as_deref() != Some("true")
+}
+
 impl Workspace {
     pub fn find() -> Result<Workspace, String> {
         let root = match env::var_os("SILICA_WS").filter(|v| !v.is_empty()) {
@@ -307,6 +325,15 @@ impl Workspace {
             return Err("none of the repositories asked for is cloned".into());
         }
         Ok(found)
+    }
+
+    pub fn asked(&self, args: &[String], usage: &str) -> Result<Vec<&Repo>, Stop> {
+        if let Some(repo) = self.only(args) {
+            return Ok(vec![repo]);
+        }
+        let groups = groups(args, &[], usage)?.1;
+        let wanted = |(r, dir): &(&Repo, PathBuf)| (groups.is_empty() || groups.contains(&r.group)) && whole(dir);
+        Ok(self.cloned().filter(wanted).map(|(r, _)| r).collect())
     }
 
     pub fn of(&self, groups: &[String]) -> Vec<&Repo> {
@@ -368,7 +395,7 @@ pub fn get(args: &[String]) -> Done {
 
 #[cfg(test)]
 mod tests {
-    use super::{Manifest, with_pins};
+    use super::{Manifest, NAMED, with_pins};
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -417,8 +444,13 @@ mod tests {
         refused(&format!("{}{other}", listed("")), "are cloned at one path");
         refused(&listed("needs = [\"a\"\n"), "a list without its end");
         refused(&listed("# why\n"), "no setting");
-        refused(&listed("upstream = \"u\"\n"), "names no files as ours");
         refused(&listed("owned = [\"x\"]\n"), "is no fork");
+        refused(&listed("taken = [\"x\"]\n"), "is no fork");
+        refused(&listed(&format!("base = \"{PIN}\"\n")), "is no fork");
+        refused(
+            &listed("upstream = \"u\"\nbase = \"main\"\n"),
+            "one whole commit of its upstream",
+        );
         refused(&listed("interpreter = [\"../x\"]\n"), "no path inside it");
         refused(&listed("links = [\"src/b\"]\n"), "links src/b");
         refused(&format!("{0}{0}", listed("")), "listed twice");
@@ -426,6 +458,15 @@ mod tests {
         refused(&listed("").replace("core", "mine"), "in no group");
         refused(&listed("").replace("repos.a", "repos.../a"), "no name of a repository");
         refused(&format!("n = \"a\"\nn = \"b\"\n{}", listed("")), "set twice");
+    }
+
+    #[test]
+    fn a_fork_is_ours_where_it_says_so_and_never_whole() {
+        let ours = |rest: &str| Manifest::parse(&listed(rest)).unwrap().repos[0].ours();
+        let fork = "upstream = \"u\"\n";
+        assert_eq!(ours(fork), [NAMED]);
+        assert_eq!(ours(&format!("{fork}owned = [\"x\"]\n")), [NAMED, "x"]);
+        assert!(ours("").is_empty(), "of a repository of ours every file is");
     }
 
     #[test]

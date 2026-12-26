@@ -251,6 +251,10 @@ pub fn with_pins(text: &str, pins: &[(String, String)]) -> String {
     new
 }
 
+pub fn whole(dir: &Path) -> bool {
+    quiet(dir, &["config", "--get", "core.sparseCheckout"]).as_deref() != Some("true")
+}
+
 impl Workspace {
     pub fn find() -> Result<Workspace, String> {
         let root = match env::var_os("SILICA_WS").filter(|v| !v.is_empty()) {
@@ -316,7 +320,6 @@ impl Workspace {
             return Ok(vec![repo]);
         }
         let groups = groups(args, &[], usage)?.1;
-        let whole = |dir: &Path| quiet(dir, &["config", "--get", "core.sparseCheckout"]).as_deref() != Some("true");
         let wanted = |(r, dir): &(&Repo, PathBuf)| (groups.is_empty() || groups.contains(&r.group)) && whole(dir);
         Ok(self.cloned().filter(wanted).map(|(r, _)| r).collect())
     }

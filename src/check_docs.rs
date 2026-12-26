@@ -2,7 +2,7 @@ use crate::check_deps::plain;
 use crate::files::{under, walk};
 use crate::git::listed;
 use crate::rules::theirs;
-use crate::workspace::{Workspace, plain_name};
+use crate::workspace::{Workspace, plain_name, whole};
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -146,12 +146,10 @@ fn unsafe_paths(workspace: &Workspace) -> Vec<String> {
             continue;
         };
         let dir = workspace.dir(repo);
-        let files = if dir.join(".git").exists() {
-            listed(&dir, &[]).ok()
-        } else {
-            None
-        };
-        let Some(files) = files else { continue };
+        if !dir.join(".git").exists() || !whole(&dir) {
+            continue;
+        }
+        let Ok(files) = listed(&dir, &[]) else { continue };
         for path in row[1].split('`').skip(1).step_by(2) {
             if !files.iter().any(|f| f.starts_with(path)) {
                 bad.push(format!("{TABLE}: {} has no {path}", row[0]));

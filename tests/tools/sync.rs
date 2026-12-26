@@ -394,3 +394,89 @@ fn a_repository_is_cloned_where_the_workspace_says() {
         deps.out
     );
 }
+
+#[test]
+fn a_repository_that_offers_no_crate_is_not_fetched_for_another() {
+    let shop = Shop::new("sync-offers");
+    let listed = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let needs = listed.replace(
+        "publishes = [\"later-crate\"]",
+        "publishes = [\"later-crate\"]\nneeds = [\".dot\"]",
+    );
+    let needs = needs.replace("publishes = []", "publishes = []\nneeds = [\"alpha\"]");
+    assert_eq!(needs.matches("needs").count(), 2, "{needs}");
+    shop.b.write("ws/workspace.toml", &needs);
+    shop.right(&["later"]);
+    assert!(!shop.at(".dot").exists(), "nothing of it can be used");
+    assert_eq!(shop.head("alpha"), shop.alpha, "what it needs may offer some");
+    shop.right(&[".dot"]);
+    assert_eq!(shop.head(".dot"), shop.dot);
+}
+
+#[test]
+fn a_module_that_is_missing_is_checked_out_and_one_that_is_there_is_left() {
+    let mut shop = Shop::new("sync-modules");
+    let alpha = shop.b.at("remotes/alpha");
+    git(&alpha, &["submodule", "add", "-q", &shop.url("later"), "parts/later"]);
+    git(&alpha.join("parts/later"), &["checkout", "-q", &shop.later]);
+    git(&alpha, &["submodule", "add", "-q", &shop.url(".dot"), "parts/unwanted"]);
+    shop.alpha = commit(&alpha, "modules");
+    shop.manifest(&shop.dot);
+    let listed = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let crates = "publishes = [\"alpha-crate\"]\n";
+    let more = format!("{crates}modules = [\"parts/later\"]\n");
+    shop.b.write("ws/workspace.toml", &listed.replace(crates, &more));
+    let url = shop.url("alpha");
+    git(&shop.b.at("ws"), &["clone", "-q", &url, "alpha"]);
+    let module = shop.at("alpha").join("parts/later");
+    assert_eq!(fs::read_dir(&module).unwrap().count(), 0);
+    shop.right(&["alpha"]);
+    assert_eq!(git(&module, &["rev-parse", "HEAD"]), shop.later);
+    assert_eq!(
+        fs::read_dir(shop.at("alpha").join("parts/unwanted")).unwrap().count(),
+        0
+    );
+    commit_file(&module);
+    let moved = git(&module, &["rev-parse", "HEAD"]);
+    shop.right(&["alpha"]);
+    assert_eq!(git(&module, &["rev-parse", "HEAD"]), moved);
+}
+
+#[test]
+fn a_fork_comes_with_the_commit_of_its_upstream_it_stands_on() {
+    let mut b = Bench::new("sync-fork");
+    b.env = rust_homes();
+    b.write(".gitconfig", "[protocol \"file\"]\nallow = always\n");
+    let base = remote(&b, "fork", None);
+    let from = b.at("remotes/fork");
+    git(&from, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    b.write("remotes/fork/ours/a.txt", "a\n");
+    let pin = commit(&from, "ours");
+    let url = format!("file://{}", from.display());
+    let more = "upstream = \"https://x.invalid/fork\"\nowned = [\"ours\"]\n";
+    let list = |base: &str| {
+        let entry = format!("commit = \"{pin}\"\nurl = \"{url}\"\nbase = \"{base}\"\n{more}");
+        b.lists(&[("fork", &entry)]);
+    };
+    list(&base);
+    let clone = b.at("ws/fork");
+    let holds = |commit: &str| {
+        let mut ask = std::process::Command::new("git");
+        let ask = ask.args(["cat-file", "-e", commit]).current_dir(&clone);
+        ask.output().unwrap().status.success()
+    };
+    for way in ["cloned by it", "cloned before"] {
+        let ran = b.run(&["sync", "fork"]);
+        assert_eq!(ran.code, 0, "{way}: {}", ran.out);
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), pin, "{way}");
+        assert!(holds(&base), "{way}: {}", ran.out);
+        assert!(!holds(&format!("{pin}^")), "{way}: its history came with it");
+        fs::remove_dir_all(&clone).unwrap();
+        git(&b.at("ws"), &["clone", "-q", "--depth=1", &url, "fork"]);
+        assert!(!holds(&base));
+    }
+    list(&"1".repeat(40));
+    let ran = b.run(&["sync", "fork"]);
+    let says = "SKIP: sync: cannot fetch 111111111111, the commit fork stands on\n";
+    assert!(ran.code == 0 && ran.out.contains(says), "{}", ran.out);
+}

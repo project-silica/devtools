@@ -3,7 +3,7 @@ use crate::check_deps::plain_url;
 use crate::files::{Scratch, entries, put, replace};
 use crate::git::{git, quiet};
 use crate::pin::{faults, short};
-use crate::workspace::{Out, Repo, Workspace};
+use crate::workspace::{Out, Repo, Workspace, whole as whole_tree};
 use crate::{Done, Stop, groups};
 use std::collections::BTreeSet;
 use std::fs;
@@ -44,7 +44,8 @@ fn chosen<'a>(workspace: &'a Workspace, names: &[String], groups: &[String]) -> 
         let repo = workspace.manifest.repo(name);
         let repo = repo.ok_or_else(|| format!("{name} is no repository of the workspace ({USAGE})"))?;
         wanted.insert(repo.name.as_str());
-        wanted.extend(workspace.manifest.below(name));
+        let below = workspace.manifest.below(name).into_iter();
+        wanted.extend(below.filter(|n| workspace.manifest.repo(n).is_some_and(|r| !r.publishes.is_empty())));
     }
     let all = workspace.manifest.repos.iter();
     Ok(all.filter(|r| wanted.contains(r.name.as_str())).collect())
@@ -118,7 +119,8 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, branch: Option<&str>, up
                 short(pin)
             );
         }
-        return Ok(());
+        stands(repo, &dir);
+        return modules(repo, &dir);
     }
     let taken = fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir());
     if taken || !entries(&dir).is_empty() {
@@ -133,12 +135,8 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, branch: Option<&str>, up
     } else {
         whole(repo, &want, &stage.0).ok_or_else(cannot)?;
     }
-    if !repo.modules.is_empty() {
-        let update = ["submodule", "update", "-q", "--init", "--checkout", "--depth=1", "--"];
-        let modules: Vec<&str> = repo.modules.iter().map(String::as_str).collect();
-        git(&stage.0, &[&NOTHING_BEHIND[..], &update, &modules].concat())
-            .ok_or_else(|| format!("cannot check out {name}'s pinned {}", modules.join(" and ")))?;
-    }
+    stands(repo, &stage.0);
+    modules(repo, &stage.0)?;
     if !put(&stage.0, &dir) {
         return Err(cannot());
     }
@@ -151,6 +149,37 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, branch: Option<&str>, up
     let from = want.branch.map_or(String::new(), |b| format!(" from its branch {b}"));
     println!("sync: cloned {name} at {}{from}", short(&want.commit));
     Ok(())
+}
+
+fn stands(repo: &Repo, dir: &Path) {
+    let Some(base) = repo.base.as_ref().filter(|_| whole_tree(dir)) else {
+        return;
+    };
+    if quiet(dir, &["cat-file", "-e", &format!("{base}^{{commit}}")]).is_some() {
+        return;
+    }
+    let shallow = quiet(dir, &["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true");
+    let depth: &[&str] = if shallow { &["--depth=1"] } else { &[] };
+    let fetch = [&["fetch", "-q", "--no-tags"], depth, &[&repo.url, base]].concat();
+    if quiet(dir, &[&NOTHING_BEHIND[..], &ANY_REMOTE, &fetch].concat()).is_none() {
+        println!(
+            "SKIP: sync: cannot fetch {}, the commit {} stands on",
+            short(base),
+            repo.name
+        );
+    }
+}
+
+fn modules(repo: &Repo, dir: &Path) -> Result<(), String> {
+    let absent = repo.modules.iter().filter(|m| entries(&dir.join(m)).is_empty());
+    let absent: Vec<&str> = absent.map(String::as_str).collect();
+    if absent.is_empty() {
+        return Ok(());
+    }
+    let update = ["submodule", "update", "-q", "--init", "--checkout", "--depth=1", "--"];
+    let done = git(dir, &[&NOTHING_BEHIND[..], &update, &absent].concat());
+    let cannot = || format!("cannot check out {}'s pinned {}", repo.name, absent.join(" and "));
+    done.map(|_| ()).ok_or_else(cannot)
 }
 
 fn whole(repo: &Repo, want: &Wanted, stage: &Path) -> Option<()> {

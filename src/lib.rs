@@ -2,6 +2,7 @@ pub mod cargo;
 pub mod check_deps;
 pub mod check_docs;
 pub mod check_protocols;
+pub mod check_target_purity;
 pub mod check_unsafe;
 pub mod files;
 pub mod git;
@@ -39,6 +40,7 @@ pub fn run(name: &str, args: &[String]) -> Option<Done> {
         "check-deps" => check_deps::run(args),
         "check-docs" => check_docs::run(args),
         "check-protocols" => check_protocols::run(args),
+        "check-target-purity" => check_target_purity::run(args),
         "check-unsafe" => check_unsafe::run(args),
         "get" => workspace::get(args),
         "landed" => landed::run(args),

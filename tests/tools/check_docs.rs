@@ -128,6 +128,8 @@ fn a_tool_that_a_guide_names_is_the_workshops_or_its_own() {
     one_error(&b, "expected 3 table columns");
     fs::write(&list, format!("{good}| engine | `gone/` | why |\n")).unwrap();
     one_error(&b, "engine has no gone/");
+    git(&b.at("ws/engine"), &["config", "core.sparseCheckout", "true"]);
+    right(&b);
 }
 
 #[test]

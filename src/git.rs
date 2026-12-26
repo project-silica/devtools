@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -26,7 +27,7 @@ pub fn own(dir: &Path) -> bool {
     dir.join(".git").exists() && git(dir, &["rev-parse", "--show-toplevel"]).is_some_and(|top| Path::new(&top) == dir)
 }
 
-pub fn listed(dir: &Path, only: &[String]) -> Result<Vec<String>, String> {
+pub fn names(dir: &Path, only: &[String]) -> Result<Vec<String>, String> {
     let list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
     let out = Command::new("git").args(list).args(only).current_dir(dir).output();
     let out = out.map_err(|e| format!("git: {e}"))?;
@@ -35,12 +36,14 @@ pub fn listed(dir: &Path, only: &[String]) -> Result<Vec<String>, String> {
         return Err(format!("{}: {}", dir.display(), why.trim()));
     }
     let names = String::from_utf8(out.stdout).map_err(|e| format!("a file's name: {e}"))?;
-    let ours = |name: &&str| {
-        let path = dir.join(name);
-        !name.is_empty() && path.is_file() && !path.is_symlink()
-    };
-    let mut names: Vec<String> = names.split('\0').filter(ours).map(String::from).collect();
+    let mut names: Vec<String> = names.split_terminator('\0').map(String::from).collect();
     names.sort();
     names.dedup();
+    Ok(names)
+}
+
+pub fn listed(dir: &Path, only: &[String]) -> Result<Vec<String>, String> {
+    let mut names = names(dir, only)?;
+    names.retain(|name| fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_file()));
     Ok(names)
 }

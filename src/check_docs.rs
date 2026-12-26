@@ -2,7 +2,7 @@ use crate::check_deps::plain;
 use crate::files::{under, walk};
 use crate::git::listed;
 use crate::rules::theirs;
-use crate::workspace::{Workspace, plain_name};
+use crate::workspace::{Workspace, plain_name, whole};
 use crate::{Done, Stop, stop};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ const TABLE: &str = "spec/UNSAFE_MODULES.md";
 pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
     let bad = match (args, workspace.only(args)) {
-        ([], _) => everywhere(&workspace),
-        (_, Some(repo)) => references(&workspace, &repo.name, &workspace.dir(repo)),
+        ([], _) => everywhere(&workspace)?,
+        (_, Some(repo)) => references(&workspace, &repo.name, &workspace.dir(repo), &repo.ours()),
         _ => {
             return stop(format!(
                 "{} is not understood here (usage: dev check-docs [repository])",
@@ -29,16 +29,16 @@ pub fn run(args: &[String]) -> Done {
     Ok(())
 }
 
-fn everywhere(workspace: &Workspace) -> Vec<String> {
+fn everywhere(workspace: &Workspace) -> Result<Vec<String>, Stop> {
     let root = &workspace.root;
     let mut bad = unsafe_modules(root);
     bad.extend(unsafe_paths(workspace));
     bad.extend(copied_sources(root));
-    bad.extend(references(workspace, "workshop", root));
-    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
-        bad.extend(references(workspace, &repo.name, &dir));
+    bad.extend(references(workspace, "workshop", root, &[]));
+    for repo in workspace.asked(&[], "")? {
+        bad.extend(references(workspace, &repo.name, &workspace.dir(repo), &repo.ours()));
     }
-    bad
+    Ok(bad)
 }
 
 fn elsewhere(workspace: &Workspace, path: &Path) -> bool {
@@ -146,12 +146,10 @@ fn unsafe_paths(workspace: &Workspace) -> Vec<String> {
             continue;
         };
         let dir = workspace.dir(repo);
-        let files = if dir.join(".git").exists() {
-            listed(&dir, &[]).ok()
-        } else {
-            None
-        };
-        let Some(files) = files else { continue };
+        if !dir.join(".git").exists() || !whole(&dir) {
+            continue;
+        }
+        let Ok(files) = listed(&dir, &[]) else { continue };
         for path in row[1].split('`').skip(1).step_by(2) {
             if !files.iter().any(|f| f.starts_with(path)) {
                 bad.push(format!("{TABLE}: {} has no {path}", row[0]));
@@ -201,12 +199,12 @@ fn documents_named(line: &str) -> Vec<&str> {
     named
 }
 
-fn references(workspace: &Workspace, repo: &str, dir: &Path) -> Vec<String> {
+fn references(workspace: &Workspace, repo: &str, dir: &Path, ours: &[String]) -> Vec<String> {
     let root = &workspace.root;
     if !dir.join(".git").exists() {
         return Vec::new();
     }
-    let list = match listed(dir, &[]) {
+    let list = match listed(dir, ours) {
         Ok(list) => list,
         Err(why) => return vec![format!("{repo}: git cannot list its files: {why}")],
     };

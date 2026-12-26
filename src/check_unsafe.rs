@@ -5,16 +5,20 @@ use crate::{Done, Stop, groups};
 use std::fs;
 
 const TABLE: &str = "spec/UNSAFE_MODULES.md";
-const USAGE: &str = "usage: dev check-unsafe [--group core|products|toolchain]...";
+const USAGE: &str = "usage: dev check-unsafe [--group core|products|toolchain]... | [repository]";
 
 pub fn run(args: &[String]) -> Done {
-    let (_, groups) = groups(args, &[], USAGE)?;
     let workspace = Workspace::find()?;
-    let mut bad = Vec::new();
-    for (repo, _) in workspace.judged(&groups)? {
-        if repo.upstream.is_none() {
-            bad.extend(unlisted(&workspace, repo)?);
+    let repos = match workspace.only(args) {
+        Some(repo) => vec![repo],
+        None => {
+            let judged = workspace.judged(&groups(args, &[], USAGE)?.1)?;
+            judged.into_iter().map(|(repo, _)| repo).collect()
         }
+    };
+    let mut bad = Vec::new();
+    for repo in repos {
+        bad.extend(unlisted(&workspace, repo)?);
     }
     if bad.is_empty() {
         println!("CHECK-UNSAFE: OK");
@@ -24,11 +28,14 @@ pub fn run(args: &[String]) -> Done {
     Err(Stop::Failed)
 }
 
-pub fn unlisted(workspace: &Workspace, repo: &Repo) -> Result<Vec<String>, String> {
+fn unlisted(workspace: &Workspace, repo: &Repo) -> Result<Vec<String>, String> {
     let table = fs::read_to_string(workspace.root.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
     let (dir, allowed) = (workspace.dir(repo), allowed(&table, &repo.name));
     let mut bad = Vec::new();
-    for file in listed(&dir, &[])?.iter().filter(|f| f.ends_with(".rs") && !theirs(f)) {
+    for file in listed(&dir, &repo.ours())?
+        .iter()
+        .filter(|f| f.ends_with(".rs") && !theirs(f))
+    {
         let text = fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
         let used = is_unsafe(&String::from_utf8_lossy(&text));
         if used && !allowed.iter().any(|a| file.starts_with(a)) {

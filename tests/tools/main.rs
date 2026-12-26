@@ -3,6 +3,7 @@ mod bench;
 mod check_deps;
 mod check_docs;
 mod check_protocols;
+mod hiding;
 mod landed;
 mod pin;
 mod relations;

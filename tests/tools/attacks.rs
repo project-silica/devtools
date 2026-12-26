@@ -20,7 +20,10 @@ impl Shop {
         b.lists(&[
             ("low", &format!("{pin}publishes = [\"offered\"]\n")),
             ("mid", &format!("{pin}needs = [\"low\"]\n")),
-            ("high", &format!("{pin}needs = [\"low\", \"mid\"]\n")),
+            (
+                "high",
+                &format!("{pin}needs = [\"low\", \"mid\"]\npublishes = [\"high\"]\n"),
+            ),
         ]);
         b.write(
             "ws/spec/UNSAFE_MODULES.md",
@@ -295,4 +298,74 @@ fn the_shared_tools_are_oss_and_only_the_names_of_what_was_judged_are_said() {
     );
     b.write("ws/mid/a.sh", "see absent/thing and ../absent/\n");
     assert_eq!(b.run(&["check-deps"]).code, 0);
+}
+
+#[test]
+fn what_a_repository_may_reach_is_left_alone() {
+    let shop = Shop::new("attack-allowed");
+    shop.mid("tools/run.sh", "true\n");
+    shop.mid("tools/tools/x.sh", "true\n");
+    shop.mid("src/data.txt", "data\n");
+    for (file, text) in [
+        ("src/near.rs", "const A: &str = include_str!(\"../src/data.txt\");\n"),
+        ("x.sh", "$WS/mid/tools/run.sh; $WS/low/src/lib.rs; ../tools/run.sh\n"),
+        ("vendor/x.sh", "../high/tools/run.sh\n"),
+        ("x.lock", "../high/tools/run.sh\n"),
+    ] {
+        shop.mid(file, text);
+        shop.holds("check-deps");
+        shop.gone(file);
+    }
+    shop.mid("x.sh", "../high/tools/run.sh\n");
+    none(
+        caught(&shop.0.run(&["check-deps"]), "reaches high/tools")
+            .into_iter()
+            .collect(),
+    );
+}
+
+#[test]
+fn a_patch_leads_only_to_what_a_needed_repository_publishes() {
+    let shop = Shop::new("attack-patch");
+    let mut missed = Vec::new();
+    let patched = |to: &str| {
+        let patch = format!("[patch.crates-io]\nx = {{ path = \"../{to}\" }}\n");
+        manifest(&shop.0, "mid", "mid", &patch);
+        shop.0.run(&["check-deps"])
+    };
+    for cloned in [true, false] {
+        if !cloned {
+            for repo in ["low", "high"] {
+                fs::remove_dir_all(shop.0.at("ws").join(repo)).unwrap();
+            }
+        }
+        let ran = patched("low");
+        assert_eq!(ran.code, 0, "cloned {cloned}: {}", ran.out);
+        missed.extend(caught(&patched("high"), "takes ../high").map(|m| format!("cloned {cloned}: {m}")));
+    }
+    none(missed);
+}
+
+#[test]
+fn a_member_is_judged_once() {
+    let shop = Shop::new("attack-once");
+    let member = "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\nserde = \"1\"\n";
+    shop.mid("a/Cargo.toml", member);
+    shop.mid("a/src/lib.rs", "\n");
+    shop.mid("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"a\"]\n");
+    let ran = shop.0.run(&["check-deps"]);
+    assert_eq!((ran.code, ran.out.matches("serde").count()), (1, 1), "{}", ran.out);
+}
+
+#[test]
+fn a_fork_keeps_the_sources_its_upstream_chose() {
+    let shop = Shop::new("attack-fork");
+    let elsewhere = "[dependencies]\nx = { git = \"https://example.invalid/x\" }\nserde = \"1\"\n";
+    manifest(&shop.0, "mid", "mid", elsewhere);
+    let ran = shop.0.run(&["check-deps"]);
+    assert_eq!((ran.code, ran.out.matches("ERROR").count()), (1, 2), "{}", ran.out);
+    let fork = "upstream = \"https://example.invalid/mid\"\nowned = [\"Cargo.toml\"]\n";
+    shop.0.lists(&[("low", ""), ("mid", fork)]);
+    fs::remove_dir_all(shop.0.at("ws/high")).unwrap();
+    shop.holds("check-deps");
 }

@@ -330,7 +330,7 @@ impl Repos<'_> {
         let text = fs::read_to_string(to.join("Cargo.toml")).unwrap_or_default();
         let package = text.split("[package]").nth(1).unwrap_or("");
         let name = package.lines().find_map(|l| value(l, "name")).unwrap_or("");
-        from.name == repo.name || repo.needs.contains(&from.name) && from.publishes.iter().any(|p| p == name)
+        repo.needs.contains(&from.name) && from.publishes.iter().any(|p| p == name)
     }
 
     fn judge(&self, repo: &Repo, dir: &Path, package: &str, dependency: &Json) -> Option<String> {

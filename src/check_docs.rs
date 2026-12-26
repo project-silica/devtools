@@ -78,8 +78,11 @@ fn copied_sources(root: &Path) -> Vec<String> {
         if doc.extension().is_none_or(|e| e != "md") {
             return;
         }
-        let text = fs::read_to_string(doc).unwrap_or_default();
         let name = under(doc, root).display();
+        let Ok(text) = fs::read_to_string(doc) else {
+            bad.push(format!("{name}: cannot be read as text"));
+            return;
+        };
         let mut open: Option<(usize, &str, String)> = None;
         for (number, line) in (1..).zip(text.lines()) {
             match &mut open {

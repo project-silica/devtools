@@ -401,3 +401,86 @@ fn a_target_cannot_be_built_from_another_repositorys_source() {
     assert_eq!((ran.code, ran.out.matches("ERROR").count()), (1, 1), "{}", ran.out);
     none(missed);
 }
+
+#[test]
+fn a_document_is_judged_by_its_own_words_only() {
+    let shop = Shop::new("attack-words");
+    fs::create_dir_all(shop.0.at("ws/tools")).unwrap();
+    let (gone, link) = (["tools", "/gone.sh"].concat(), "[x](gone.md)");
+    for (file, text) in [
+        ("a.md", format!("x{gone} /{gone} a/{gone} ${gone} -{gone}")),
+        (
+            "a.md",
+            ["tools", "/.sh ", "tools", "/gone.txt ", "tools", "/gone"].concat(),
+        ),
+        ("a.sh", format!("{gone} {link}")),
+        ("a.yml", format!("a: {link}")),
+        (
+            "a.md",
+            "[x](https://example.invalid/a) [y](#here) [z](a.md#here)".to_string(),
+        ),
+    ] {
+        shop.mid(file, &text);
+        shop.holds("check-docs");
+        shop.gone(file);
+    }
+    let mut missed = Vec::new();
+    for (file, text) in [
+        ("a.md", &gone),
+        ("a.md", &format!("`./{gone}`")),
+        ("a.yml", &format!("run: ./{gone}")),
+        ("a.md", &link.to_string()),
+    ] {
+        shop.mid(file, text);
+        missed.extend(caught(&shop.0.run(&["check-docs"]), &format!("mid/{file}:1: names")));
+        shop.gone(file);
+    }
+    none(missed);
+    fs::remove_dir(shop.0.at("ws/tools")).unwrap();
+    shop.mid("a.md", &gone);
+    shop.holds("check-docs");
+}
+
+#[test]
+fn only_our_own_rust_is_judged_for_unsafe_code() {
+    let shop = Shop::new("attack-unsafe-files");
+    let text = ["fn a() { un", "safe { b() } }\n"].concat();
+    for file in ["a.md", "vendor/x/src/lib.rs", "src/ok.rs"] {
+        shop.mid(file, &text);
+        shop.holds("check-unsafe");
+    }
+    shop.mid("src/okay.rs", &text);
+    none(
+        caught(&shop.0.run(&["check-unsafe"]), "mid/src/okay.rs")
+            .into_iter()
+            .collect(),
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_not_an_empty_one() {
+    let shop = Shop::new("attack-unread");
+    let mut missed = Vec::new();
+    let package = "\"package\":\"-\"";
+    let bytes = b"pub fn f() {} \xff\n";
+    for (tool, file, more) in [
+        ("check-docs", concat!("docs", "/a.md"), ""),
+        ("check-deps", "mid/Cargo.lock", ""),
+        ("check-deps", "mid/vendor/x/src/lib.rs", package),
+    ] {
+        if !more.is_empty() {
+            shop.mid("vendor/x/.cargo-checksum.json", &format!("{{\"files\":{{}},{more}}}"));
+        }
+        let path = shop.0.at("ws").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        if !more.is_empty() {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("nowhere", &path).unwrap();
+        }
+        let ran = shop.0.run(&[tool]);
+        missed.extend(caught(&ran, file.trim_start_matches("mid/")).map(|m| format!("{file}: {m}")));
+        fs::remove_file(&path).unwrap();
+    }
+    none(missed);
+}

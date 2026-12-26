@@ -69,7 +69,8 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
     if on != "main" {
         found.push(format!("is on {on}, not main"));
     }
-    let refs = |under: &str| {
+    let mut unanswered = Vec::new();
+    let mut refs = |under: &str| {
         let named = git(
             dir,
             &[
@@ -78,7 +79,10 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
                 under,
             ],
         );
-        let named = named.unwrap_or_default();
+        let named = named.unwrap_or_else(|| {
+            unanswered.push(format!("cannot list {under}"));
+            String::new()
+        });
         let prefix = format!("{under}/");
         let one = |l: &str| {
             l.split_once('\t')
@@ -96,10 +100,12 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
         found.push(format!("remote branch {branch}"));
     }
     let top = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    for tree in git(dir, &["worktree", "list", "--porcelain"])
-        .unwrap_or_default()
-        .lines()
-    {
+    found.append(&mut unanswered);
+    let trees = git(dir, &["worktree", "list", "--porcelain"]);
+    if trees.is_none() {
+        found.push("cannot list worktrees".into());
+    }
+    for tree in trees.unwrap_or_default().lines() {
         if let Some(tree) = tree.strip_prefix("worktree ").filter(|t| Path::new(t) != top) {
             found.push(format!("worktree {tree}"));
         }
@@ -131,14 +137,16 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
         }
         Some(_) => {}
     }
-    for kept in git(dir, &["stash", "list", "--format=%cs %gs"])
-        .unwrap_or_default()
-        .lines()
-    {
+    let stashes = git(dir, &["stash", "list", "--format=%cs %gs"]);
+    if stashes.is_none() {
+        found.push("cannot list stashes".into());
+    }
+    for kept in stashes.unwrap_or_default().lines() {
         found.push(format!("stash of {}", kept.chars().take(72).collect::<String>()));
     }
-    for file in hidden(dir) {
-        found.push(format!("{file} is hidden from git status"));
+    match hidden(dir) {
+        None => found.push("cannot list files".into()),
+        Some(files) => found.extend(files.iter().map(|f| format!("{f} is hidden from git status"))),
     }
     if remote {
         match pull_requests(dir) {
@@ -149,13 +157,13 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
     found
 }
 
-pub fn hidden(dir: &Path) -> Vec<String> {
-    let listed = git(dir, &["ls-files", "-v"]).unwrap_or_default();
+pub fn hidden(dir: &Path) -> Option<Vec<String>> {
+    let listed = git(dir, &["ls-files", "-v"])?;
     let files = listed.lines().filter_map(|l| l.split_once(' '));
     let hidden = files.filter(|(tag, file)| {
         tag.starts_with(|c: char| c.is_ascii_lowercase()) || *tag == "S" && fs::symlink_metadata(dir.join(file)).is_ok()
     });
-    hidden.map(|(_, file)| file.to_string()).collect()
+    Some(hidden.map(|(_, file)| file.to_string()).collect())
 }
 
 fn pull_requests(dir: &Path) -> Option<Vec<String>> {

@@ -407,12 +407,12 @@ fn vendored(repo: &str, dir: &Path) -> Vec<String> {
             }
         },
     );
-    if locks.is_empty() {
-        return said;
-    }
     let mut known = HashSet::new();
     for lock in &locks {
-        let text = fs::read_to_string(lock).unwrap_or_default();
+        let Ok(text) = fs::read_to_string(lock) else {
+            said.push(error(format!("{repo}: cannot read {}", under(lock, dir).display())));
+            continue;
+        };
         for package in text.split("[[package]]").skip(1) {
             let field = |key| package.lines().find_map(|l| value(l, key));
             match field("checksum") {
@@ -464,7 +464,11 @@ fn published(dir: &Path, known: &HashSet<String>) -> Vec<(PathBuf, String)> {
     };
     if sums.is_empty() {
         for file in files.into_iter().filter(|f| !f.ends_with("Cargo.toml")) {
-            let text = String::from_utf8_lossy(&fs::read(&file).unwrap_or_default()).into_owned();
+            let Ok(bytes) = fs::read(&file) else {
+                bad.push((file, "cannot be read".into()));
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
             if text
                 .lines()
                 .any(|l| !l.split("//").next().unwrap_or("").trim().is_empty())

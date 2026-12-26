@@ -84,6 +84,7 @@ impl Bench {
             .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
             .env("SILICA_WS", self.at("ws"))
+            .envs(std::env::vars().filter(|(k, _)| k.starts_with("SCCACHE_")))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(input)
             .output()

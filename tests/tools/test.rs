@@ -1,0 +1,163 @@
+use crate::bench::{Bench, Ran, git, rust_homes};
+use std::fs;
+
+const LIB: &str = "pub fn one() -> u32 {\n    1\n}\n\n#[test]\nfn is_one() {\n    assert_eq!(one(), 1);\n}\n";
+
+struct Shop(Bench);
+
+impl Shop {
+    fn new(name: &str) -> Shop {
+        let mut b = Bench::new(name);
+        b.env = rust_homes();
+        b.write(
+            "ws/spec/UNSAFE_MODULES.md",
+            "| Repo | Path | Why |\n| --- | --- | --- |\n",
+        );
+        b.write("ws/engine/.gitignore", "/target\n");
+        b.write(
+            "ws/engine/Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n",
+        );
+        for name in ["a", "b"] {
+            b.write(&format!("ws/engine/{name}/Cargo.toml"), &package(name, ""));
+            b.write(&format!("ws/engine/{name}/src/lib.rs"), LIB);
+        }
+        b.write(
+            "ws/engine/Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.0.0\"\n\n[[package]]\nname = \"b\"\nversion = \"0.0.0\"\n",
+        );
+        git(&b.at("ws/engine"), &["init", "-q"]);
+        Shop(b)
+    }
+
+    fn file(&self, path: &str, text: &str) {
+        self.0.write(&format!("ws/engine/{path}"), text);
+    }
+
+    fn test(&self) -> Ran {
+        self.0.run(&["test", "engine"])
+    }
+
+    fn passes(&self, tests: usize) -> Ran {
+        let ran = self.test();
+        let last = ran.out.lines().last().unwrap_or_default().to_string();
+        let good = last.starts_with(&format!("TEST: OK (engine: {tests} tests, "));
+        assert!(ran.code == 0 && good, "want {tests} tests: {}", ran.out);
+        ran
+    }
+
+    fn fails(&self, why: &[&str]) {
+        let ran = self.test();
+        assert_eq!(ran.code, 1, "{}", ran.out);
+        assert_eq!(ran.out.lines().last(), Some("TEST: FAILED (engine)"), "{}", ran.out);
+        for part in why {
+            assert!(ran.out.contains(part), "{part:?} in {}", ran.out);
+        }
+    }
+}
+
+fn package(name: &str, rest: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{rest}")
+}
+
+#[test]
+fn every_test_of_a_repository_runs_and_is_counted() {
+    let shop = Shop::new("test-counts");
+    shop.passes(2);
+    shop.file("b/tests/more.rs", "#[test]\nfn more() {}\n");
+    shop.passes(3);
+    let kept = fs::read_dir(shop.0.at("ws/engine")).unwrap();
+    let kept: Vec<_> = kept.map(|e| e.unwrap().file_name()).collect();
+    assert!(!kept.iter().any(|n| n == "target"), "{kept:?}");
+}
+
+#[test]
+fn one_failure_hides_no_other() {
+    let shop = Shop::new("test-failures");
+    shop.file("a/src/lib.rs", &LIB.replace("one(), 1", "one(), 2"));
+    shop.file(
+        "b/src/lib.rs",
+        &format!("{LIB}\n#[test]\nfn two() {{\n    panic!(\"it is not\");\n}}\n"),
+    );
+    shop.fails(&["test is_one ... FAILED", "left: 1", "test two ... FAILED", "it is not"]);
+    let remark = ["/", "/ why\n"].concat();
+    let raw = ["pub fn raw(p: *const u8) -> u8 { ", "unsafe { *p } }\n"].concat();
+    shop.file(
+        "a/src/lib.rs",
+        &format!("{remark}{LIB}{raw}pub fn wide( ) {{ let x = 1; }}\n"),
+    );
+    shop.fails(&[
+        "ERROR: rules: comments: engine/a/src/lib.rs:1",
+        "ERROR: test: engine/a/src/lib.rs has unsafe code",
+        "ERROR: test: cargo fmt",
+        "ERROR: test: cargo clippy",
+        "test two ... FAILED",
+    ]);
+}
+
+#[test]
+fn a_program_that_only_silica_runs_is_not_built_here() {
+    let shop = Shop::new("test-elsewhere");
+    let elsewhere = "#![no_std]\n#![no_main]\n\ncompile_error!(\"not for this machine\");\n";
+    shop.file("b/src/main.rs", elsewhere);
+    shop.fails(&["not for this machine"]);
+    shop.file("b/Cargo.toml", &package("b", "\n[[bin]]\nname = \"b\"\ntest = false\n"));
+    shop.passes(2);
+}
+
+#[test]
+fn a_crate_can_ask_for_a_run_on_a_newer_processor() {
+    let shop = Shop::new("test-cpu");
+    let asks = |cpu: &str| {
+        package(
+            "b",
+            &format!("\n[package.metadata.silica]\ntest-also-for = \"{cpu}\"\n"),
+        )
+    };
+    shop.file("b/Cargo.toml", &asks("x86-64-v3"));
+    let wide = "#[cfg(target_feature = \"avx2\")]\n#[test]\nfn is_wide() {}\n";
+    shop.file("b/src/lib.rs", &format!("{LIB}\n{wide}"));
+    let ran = shop.test();
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    let skipped = ran
+        .out
+        .contains("SKIP: test: b for x86-64-v3: this processor is older\n");
+    let counted = ran.out.contains("TEST: OK (engine: 4 tests, ");
+    assert!(skipped != counted, "{}", ran.out);
+    shop.file("b/Cargo.toml", &asks("z80"));
+    let ran = shop.test();
+    assert_eq!(ran.code, 2, "{}", ran.out);
+    assert!(ran.out.contains("no processor is known as \"z80\""), "{}", ran.out);
+}
+
+#[test]
+fn a_repository_with_nothing_to_test_is_an_error() {
+    let shop = Shop::new("test-nothing");
+    for name in ["a", "b"] {
+        shop.file(&format!("{name}/src/lib.rs"), "pub fn one() {}\n");
+    }
+    let ran = shop.test();
+    assert_eq!(ran.code, 2, "{}", ran.out);
+    assert!(ran.out.ends_with("ERROR: test: engine has no test\n"), "{}", ran.out);
+    for (args, why) in [
+        (&["test"][..], "is in no repository of the workspace"),
+        (&["test", "idl"], "idl has no Cargo.toml"),
+        (&["test", "nobody"], "nobody is no repository"),
+        (&["test", "engine", "os"], "usage: dev test [repository]"),
+    ] {
+        let ran = shop.0.run(args);
+        assert_eq!(ran.code, 2, "{}", ran.out);
+        assert!(ran.out.contains(why), "{why:?} in {}", ran.out);
+    }
+}
+
+#[test]
+fn the_repository_one_stands_in_is_tested() {
+    let shop = Shop::new("test-here");
+    let ran = shop.0.run_in("ws/engine/a/src", &["test"]);
+    assert!(
+        ran.code == 0 && ran.out.contains("TEST: OK (engine: 2 tests, "),
+        "{}",
+        ran.out
+    );
+}

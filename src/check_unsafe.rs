@@ -1,6 +1,6 @@
 use crate::git::listed;
 use crate::rules::{theirs, without_strings};
-use crate::workspace::Workspace;
+use crate::workspace::{Repo, Workspace};
 use crate::{Done, Stop, groups};
 use std::fs;
 
@@ -10,28 +10,32 @@ const USAGE: &str = "usage: dev check-unsafe [--group core|products|toolchain]..
 pub fn run(args: &[String]) -> Done {
     let (_, groups) = groups(args, &[], USAGE)?;
     let workspace = Workspace::find()?;
-    let table = fs::read_to_string(workspace.root.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
     let mut bad = Vec::new();
-    for (repo, dir) in workspace.judged(&groups)? {
-        if repo.upstream.is_some() {
-            continue;
-        }
-        let allowed = allowed(&table, &repo.name);
-        for file in listed(&dir, &[])?.iter().filter(|f| f.ends_with(".rs") && !theirs(f)) {
-            let text = fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
-            let used = is_unsafe(&String::from_utf8_lossy(&text));
-            if used && !allowed.iter().any(|a| file.starts_with(a)) {
-                bad.push(format!("{}/{file}", repo.name));
-            }
+    for (repo, _) in workspace.judged(&groups)? {
+        if repo.upstream.is_none() {
+            bad.extend(unlisted(&workspace, repo)?);
         }
     }
     if bad.is_empty() {
         println!("CHECK-UNSAFE: OK");
         return Ok(());
     }
-    bad.iter()
-        .for_each(|b| println!("ERROR: check-unsafe: {b} has unsafe code and is not in {TABLE}"));
+    bad.iter().for_each(|b| println!("ERROR: check-unsafe: {b}"));
     Err(Stop::Failed)
+}
+
+pub fn unlisted(workspace: &Workspace, repo: &Repo) -> Result<Vec<String>, String> {
+    let table = fs::read_to_string(workspace.root.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
+    let (dir, allowed) = (workspace.dir(repo), allowed(&table, &repo.name));
+    let mut bad = Vec::new();
+    for file in listed(&dir, &[])?.iter().filter(|f| f.ends_with(".rs") && !theirs(f)) {
+        let text = fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        let used = is_unsafe(&String::from_utf8_lossy(&text));
+        if used && !allowed.iter().any(|a| file.starts_with(a)) {
+            bad.push(format!("{}/{file} has unsafe code and is not in {TABLE}", repo.name));
+        }
+    }
+    Ok(bad)
 }
 
 fn allowed<'a>(table: &'a str, repo: &str) -> Vec<&'a str> {

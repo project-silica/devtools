@@ -95,9 +95,9 @@ fn work_not_committed_not_pushed_or_not_pulled_is_named() {
         "UNLANDED: idl: main is behind origin/main by 1 commit",
     );
     git(&idl, &["merge", "-q", "--ff-only", "origin/main"]);
-    b.write("ws/os/stray", "stray");
+    b.write("ws/os/left.txt", "stray");
     only(&b.run(&["landed"]), "UNLANDED: os: 1 modified or untracked files");
-    fs::remove_file(b.at("ws/os/stray")).unwrap();
+    fs::remove_file(b.at("ws/os/left.txt")).unwrap();
     all_landed(&b.run(&["landed"]));
 }
 

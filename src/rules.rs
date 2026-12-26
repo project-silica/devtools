@@ -235,7 +235,19 @@ struct Shell<'a> {
     text: &'a str,
     b: &'a [u8],
     found: Vec<Range<usize>>,
-    documents: Vec<(String, bool)>,
+    documents: Vec<Document>,
+    from: usize,
+}
+
+struct Document {
+    word: String,
+    tabs: bool,
+    plain: bool,
+    command: Range<usize>,
+}
+
+fn nameless(path: &str) -> bool {
+    !path.starts_with('&') && !path.rsplit('/').next().is_some_and(|name| name.contains('.'))
 }
 
 impl Shell<'_> {
@@ -318,18 +330,33 @@ impl Shell<'_> {
                 _ => i + 1,
             };
         }
-        let word: String = self.text[start..i].chars().filter(|c| !"'\"\\".contains(*c)).collect();
-        self.documents.push((word, tabs));
+        let word = &self.text[start..i];
+        let bare: String = word.chars().filter(|c| !"'\"\\".contains(*c)).collect();
+        self.documents.push(Document {
+            tabs,
+            plain: bare.len() < word.len(),
+            word: bare,
+            command: self.from..line_end(self.b, i),
+        });
         i
     }
 
     fn bodies(&mut self, mut i: usize) -> usize {
-        for (word, tabs) in std::mem::take(&mut self.documents) {
+        for Document {
+            word,
+            tabs,
+            plain,
+            command,
+        } in std::mem::take(&mut self.documents)
+        {
+            let body = i;
             while i < self.b.len() {
                 let end = line_end(self.b, i);
                 let line = &self.text[i..end];
+                let at = i;
                 i = (end + 1).min(self.b.len());
                 if (if tabs { line.trim_start_matches('\t') } else { line }) == word {
+                    self.document(body..at, plain, &self.text[command]);
                     break;
                 }
             }
@@ -337,7 +364,55 @@ impl Shell<'_> {
         i
     }
 
-    fn commands(&mut self, mut i: usize, end: Option<u8>) -> usize {
+    fn document(&mut self, body: Range<usize>, plain: bool, command: &str) {
+        let text = &self.text[body.clone()];
+        let to = command.rsplit_once('>').map(|(_, to)| to.trim_start());
+        let to = to.and_then(|to| to.split([' ', '\t', '<', '|', ';', '&']).next());
+        let to = to.map(|to| to.trim_matches('"')).filter(|to| !to.is_empty());
+        let read = match kind(to.unwrap_or(""), text) {
+            Reads::As(kind) if to.is_some() || text.starts_with("#!") => comments(kind, text),
+            Reads::Unknown | Reads::Data if to.is_some_and(nameless) => hashes(text),
+            _ => Vec::new(),
+        };
+        self.inside(body.start, read);
+        let mut i = body.start;
+        while !plain && i < body.end {
+            i = match self.b[i] {
+                b'\\' => i + 2,
+                b'$' if self.b.get(i + 1) == Some(&b'(') => self.expansion(i),
+                _ => i + 1,
+            };
+        }
+    }
+
+    fn inside(&mut self, at: usize, found: Vec<Range<usize>>) {
+        self.found.extend(found.into_iter().map(|r| r.start + at..r.end + at));
+    }
+
+    fn program(&mut self, open: usize, end: usize) {
+        let text = &self.text[open + 1..end.max(open + 2) - 1];
+        if !text.contains('\n') {
+            return;
+        }
+        let words: Vec<&str> = self.text[self.from.min(open)..open].split_whitespace().collect();
+        let found = if words.last() == Some(&"-c") {
+            shell(text)
+        } else if words.iter().any(|w| ["awk", "jq", "perl", "sed"].contains(w)) {
+            hashes(text)
+        } else {
+            return;
+        };
+        self.inside(open + 1, found);
+    }
+
+    fn commands(&mut self, i: usize, end: Option<u8>) -> usize {
+        let outer = std::mem::replace(&mut self.from, i);
+        let i = self.listed(i, end);
+        self.from = outer;
+        i
+    }
+
+    fn listed(&mut self, mut i: usize, end: Option<u8>) -> usize {
         let (mut depth, mut cases) = (0, 0);
         let mut fresh = true;
         while i < self.b.len() {
@@ -362,10 +437,14 @@ impl Shell<'_> {
                 }
                 b'\n' => {
                     i = self.bodies(i + 1);
+                    self.from = i;
                     fresh = true;
                 }
                 b' ' | b'\t' | b';' | b'&' | b'|' | b'>' => {
                     i += 1;
+                    if b";&|".contains(&c) {
+                        self.from = i;
+                    }
                     fresh = true;
                 }
                 b'<' if self.b[i..].starts_with(b"<<<") => i += 3,
@@ -386,8 +465,16 @@ impl Shell<'_> {
                 }
                 b'\\' => i += 2,
                 b'$' => i = self.expansion(i),
-                b'"' => i = self.double(i + 1),
-                b'\'' => i = self.single(i),
+                b'"' => {
+                    let open = i;
+                    i = self.double(i + 1);
+                    self.program(open, i);
+                }
+                b'\'' => {
+                    let open = i;
+                    i = self.single(i);
+                    self.program(open, i);
+                }
                 b'`' => i = self.commands(i + 1, Some(b'`')),
                 _ if is_word(c) => {
                     let start = i;
@@ -414,9 +501,37 @@ fn shell(text: &str) -> Vec<Range<usize>> {
         b: text.as_bytes(),
         found: Vec::new(),
         documents: Vec::new(),
+        from: 0,
     };
     shell.commands(0, None);
-    shell.found
+    let mut found = shell.found;
+    found.sort_by_key(|r| (r.start, r.end));
+    found.dedup_by_key(|r| r.start);
+    found
+}
+
+fn hashes(text: &str) -> Vec<Range<usize>> {
+    let b = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        let end = line_end(b, at);
+        let mut i = at;
+        while i < end {
+            let first = i == at || b" \t;{}".contains(&b[i - 1]);
+            i = match b[i] {
+                b'"' => quoted(b, i).min(end),
+                b'\\' => i + 2,
+                b'#' if first && (i + 1 == end || b" #".contains(&b[i + 1])) => {
+                    found.push(i..end);
+                    end
+                }
+                _ => i + 1,
+            };
+        }
+        at = end + 1;
+    }
+    found
 }
 
 fn toml(text: &str, single: bool) -> Vec<Range<usize>> {
@@ -777,6 +892,41 @@ mod tests {
             "x=$(case a in\n  b) c ;;\nesac)\nf\n",
         );
         becomes(Kind::Shell, "cat <<A; # b\n# c\nA\n# d\n", "cat <<A;\n# c\nA\n");
+    }
+
+    #[test]
+    fn a_program_or_a_file_inside_a_script_is_read_as_what_it_is() {
+        becomes(
+            Kind::Shell,
+            "awk -v a=b '\n  # c\n  /#/ { print \"# d\" } # e\n' f # g\n",
+            "awk -v a=b '\n  /#/ { print \"# d\" }\n' f\n",
+        );
+        becomes(
+            Kind::Shell,
+            "x | bash -c '\n  a # b\n  c \"# d\"\n' _ e\n",
+            "x | bash -c '\n  a\n  c \"# d\"\n' _ e\n",
+        );
+        becomes(
+            Kind::Shell,
+            "cat >\"$a\" <<'E'\n#!/bin/sh\n# b\nc # d\nE\n# e\nf\n",
+            "cat >\"$a\" <<'E'\n#!/bin/sh\nc\nE\nf\n",
+        );
+        becomes(
+            Kind::Shell,
+            "cat <<E >\"$a/b.toml\"\n# c\nd = \"# e\"\n$(for f in g; do\n  # h\n  i\ndone)\nE\n",
+            "cat <<E >\"$a/b.toml\"\nd = \"# e\"\n$(for f in g; do\n  i\ndone)\nE\n",
+        );
+        becomes(Kind::Shell, "cat >$A <<E\nb\n# c\nE\n", "cat >$A <<E\nb\nE\n");
+        for text in [
+            "cat >a.md <<E\n# b\nE\n",
+            "cat >&2 <<E\n# b\nE\n",
+            "cat >a <<'E'\n$(\n# b\nE\n".trim_end_matches("# b\nE\n"),
+            "a='b\n# c\n'\n",
+            "awk '{ print } # b' c\n",
+            "printf '# a\n# b\n'\n",
+        ] {
+            assert!(comments(Kind::Shell, text).is_empty(), "{text}");
+        }
     }
 
     #[test]

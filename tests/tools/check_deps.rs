@@ -269,6 +269,11 @@ fn a_path_is_judged_by_where_it_leads() {
     );
     symlink(s.0.at("outside"), s.0.at("ws/services/crates/link")).unwrap();
     s.forbids("services", "other = { path = \"crates/link\" }", "other leaves");
+    s.forbids(
+        "engine",
+        "[package.metadata]\nx = { path = \"../services\", y = \"../services/crates\" }",
+        "services/crates",
+    );
 }
 
 #[test]
@@ -378,7 +383,14 @@ fn a_vendored_crate_is_the_published_one() {
     s.wrong("no package checksum", &["vendor/dep is not a package"]);
     lay(&files, &format!(",\"package\":\"{}\"", sum("other")));
     s.wrong("another package's checksum", &["vendor/dep is not a package"]);
-    fs::remove_dir_all(s.0.at("ws/services/vendor")).unwrap();
+    lay(&files, &named);
+    s.0.write(&format!("{dir}/src/lib.rs"), "pub fn f() { }");
+    fs::rename(s.0.at("ws/services/vendor"), s.0.at("ws/services/third-party")).unwrap();
+    s.right("a crate that is not vendored");
+    let own = "version = 4\n\n[[package]]\nname = \"own\"\nversion = \"0.0.0\"\n";
+    s.0.write("ws/services/Cargo.lock", own);
+    s.right("a lock file's own package needs no checksum");
+    fs::remove_dir_all(s.0.at("ws/services/third-party")).unwrap();
     s.0.write("ws/services/Cargo.lock", &lock);
     s.wrong(
         "a lock file without a checksum",

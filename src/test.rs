@@ -1,15 +1,18 @@
 use crate::cargo::metadata;
 use crate::git::quiet;
+use crate::guests::{Package, declared};
 use crate::json::Json;
 use crate::workspace::{Repo, Workspace};
 use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_unsafe, rules, stop};
 use std::env;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-const USAGE: &str = "usage: dev test [repository]";
+const USAGE: &str = "usage: dev test [repository] | dev test --guest [NAME...|all] [option...]";
+const GUESTS: &str = "guests";
 
 struct Crates {
     dir: PathBuf,
@@ -20,6 +23,11 @@ struct Crates {
 
 pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
+    if let [first, rest @ ..] = args
+        && first == "--guest"
+    {
+        return guests(&workspace, rest);
+    }
     let repo = match args {
         [] => here(&workspace)?,
         [name] => match workspace.manifest.repo(name) {
@@ -51,11 +59,12 @@ pub fn run(args: &[String]) -> Done {
     if published(repo, &crates.dir) {
         good &= kept(check_protocols::run(&[]));
     }
+    good &= declarations(&workspace, repo)?;
     good &= crates.cargo("fmt", &["fmt", "--check"], None)?.is_some();
     let targets: &[&str] = if crates.hosted {
         &["--all-targets"]
     } else {
-        &["--lib", "--tests"]
+        &["--lib", "--tests", "--examples"]
     };
     let lint = [&["clippy", "--locked"], targets, &["--", "-D", "warnings"]].concat();
     good &= crates.cargo("clippy", &lint, None)?.is_some();
@@ -89,6 +98,38 @@ pub fn run(args: &[String]) -> Done {
         began.elapsed().as_secs()
     );
     Ok(())
+}
+
+fn guests(workspace: &Workspace, args: &[String]) -> Done {
+    let runner = workspace.setting(GUESTS);
+    if runner.is_empty() {
+        return stop(format!(
+            "the workspace names no runner of guest tests ({GUESTS} = \"..\")"
+        ));
+    }
+    let runner = workspace.root.join(runner);
+    let mut run = Command::new(&runner);
+    run.arg(GUESTS).args(args).env("SILICA_WS", &workspace.root);
+    let why = run.exec();
+    stop(format!(
+        "{} does not start: {why} (the repository it is in must be cloned: dev sync)",
+        runner.display()
+    ))
+}
+
+fn declarations(workspace: &Workspace, repo: &Repo) -> Result<bool, Stop> {
+    let mut all = Package::all(&repo.name, &workspace.dir(repo))?;
+    if !all.iter().any(Package::declares) {
+        return Ok(true);
+    }
+    let below = workspace.manifest.below(&repo.name);
+    let below = workspace.cloned().filter(|(r, _)| below.contains(r.name.as_str()));
+    for (repo, dir) in below.filter(|(_, dir)| dir.join("Cargo.toml").is_file()) {
+        all.extend(Package::all(&repo.name, &dir)?);
+    }
+    let faults = declared(&all).err().unwrap_or_default();
+    faults.iter().for_each(|f| println!("ERROR: test: {f}"));
+    Ok(faults.is_empty())
 }
 
 fn kept(check: Done) -> bool {

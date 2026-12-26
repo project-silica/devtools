@@ -1,4 +1,4 @@
-use crate::bench::{Bench, git, rust_homes};
+use crate::bench::{Bench, NO_BASE, git, rust_homes};
 use std::fs;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -31,7 +31,7 @@ fn workspace(name: &str) -> Bench {
              [repos.engine]\ngroup = \"core\"\ncommit = \"{COMMIT}\"\npublishes = [\"libsys\"]\nneeds = [\"base\"]\n\n\
              [repos.image]\ngroup = \"core\"\ncommit = \"{COMMIT}\"\nneeds = [\"base\", \"engine\"]\n\n\
              [repos.player]\ngroup = \"products\"\ncommit = \"{COMMIT}\"\nneeds = [\"base\", \"engine\"]\n\n\
-             [repos.fork]\ngroup = \"toolchain\"\ncommit = \"{COMMIT}\"\nupstream = \"https://example.invalid/fork\"\nowned = [\"ours\"]\n"
+             [repos.fork]\ngroup = \"toolchain\"\ncommit = \"{COMMIT}\"\n{NO_BASE}upstream = \"https://example.invalid/fork\"\nowned = [\"ours\"]\n"
         ),
     );
     package(&b, "ws/base", "base-rt", "");
@@ -41,9 +41,10 @@ fn workspace(name: &str) -> Bench {
     b.write("ws/image/tools/build.sh", "#!/bin/sh\ntrue\n");
     b.write("ws/fork/theirs/a.rs", "// upstream says why\nfn a() {}\n");
     b.write("ws/fork/ours/b.rs", "fn b() {}\n");
-    for repo in ["base", "engine", "image", "player", "fork"] {
+    for repo in ["base", "engine", "image", "player"] {
         repository(&b, repo);
     }
+    b.stands("fork");
     b
 }
 
@@ -127,6 +128,7 @@ fn a_fork_keeps_its_licence_notice_and_no_other_comment() {
         b.write(&format!("ws/{repo}/ours/a.rs"), &format!("{notice}{code}"));
         git(&b.at(&format!("ws/{repo}")), &["init", "-q"]);
     }
+    b.stands("engine");
     let judged = |repo: &str| b.run(&["rules", repo]);
     assert_eq!(judged("engine").code, 0, "{}", judged("engine").out);
     assert_eq!(judged("os").code, 1, "a repository of ours has no such notice");
@@ -174,6 +176,7 @@ fn forks(name: &str) -> Bench {
         "compiler/library/std/src/sys/pal/silica/mod.rs",
         "compiler/compiler/spec/amd64_projectsilica_silica.rs",
         "browser/third_party/winit/src/platform/silica.rs",
+        "browser/third_party/winit/src/platform/unix.rs",
         "browser/components/net/chrome.rs",
         "browser/support/Silica.cpp",
         "image/tools/build.sh",
@@ -190,9 +193,9 @@ fn forks(name: &str) -> Bench {
             "[gone](GONE.md)\n",
         );
     }
-    for repo in ["compiler", "browser", "image"] {
-        git(&b.at("ws").join(repo), &["init", "-q"]);
-    }
+    b.stands("compiler");
+    b.stands("browser");
+    git(&b.at("ws/image"), &["init", "-q"]);
     b
 }
 
@@ -224,9 +227,9 @@ fn a_comment_in_a_file_of_ours_is_found_in_every_fork() {
 #[test]
 fn what_the_workspace_calls_ours_is_there() {
     let b = forks("relations-gone");
-    fs::remove_file(b.at("ws/browser/components/net/chrome.rs")).unwrap();
+    git(&b.at("ws/browser"), &["rm", "-q", "components/net/chrome.rs"]);
     let ran = b.run(&["rules", "browser"]);
-    let says = "ERROR: rules: browser has no components/net/chrome.rs, which workspace.toml calls ours\n";
+    let says = "ERROR: rules: browser has no components/net/chrome.rs, which workspace.toml names\n";
     assert_eq!((ran.code, ran.out.as_str()), (1, says));
 }
 
@@ -479,6 +482,7 @@ fn what_is_built_for_silica_poses_as_no_other_system() {
         ),
         ("gpu", "tools/fetch.sh", "git clone x\n", "fetches while it builds"),
         ("mlibc", "tools/a.rs", "\"x-unknown-none\"\n", "poses as no system"),
+        ("mlibc", "test/silica.c", "a x-unknown-none\n", "poses as no system"),
         (
             "mlibc",
             "sysdeps/silica/a.c",
@@ -514,6 +518,8 @@ fn what_is_built_for_silica_poses_as_no_other_system() {
         ("gpu", "vendor/a.sh", linux),
         ("mlibc", "tests/silica/a.c", "open(\"/dev/null\")\n"),
         ("mlibc", "sysdeps/linux/a.c", linux),
+        ("mlibc", "scripts/silica/a.rs", linux),
+        ("mlibc", "test/silica.c", "// RUN: a --target=x-unknown-none\n"),
         ("os", "src/a.rs", linux),
     ] {
         b.write(&at(repo, file), text);

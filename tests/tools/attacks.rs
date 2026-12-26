@@ -4,16 +4,16 @@ use std::fs;
 const COMMIT: &str = "0000000000000000000000000000000000000000";
 const LISTED: [&str; 3] = ["low", "mid", "high"];
 
-struct Shop(Bench);
+pub struct Shop(pub Bench);
 
-fn manifest(b: &Bench, dir: &str, name: &str, rest: &str) {
+pub fn manifest(b: &Bench, dir: &str, name: &str, rest: &str) {
     let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n");
     b.write(&format!("ws/{dir}/Cargo.toml"), &(head + rest));
     b.write(&format!("ws/{dir}/src/lib.rs"), "\n");
 }
 
 impl Shop {
-    fn new(name: &str) -> Shop {
+    pub fn new(name: &str) -> Shop {
         let mut b = Bench::new(name);
         b.env = crate::bench::rust_homes();
         let pin = format!("commit = \"{COMMIT}\"\n");
@@ -46,26 +46,26 @@ impl Shop {
         Shop(b)
     }
 
-    fn holds(&self, tool: &str) {
+    pub fn holds(&self, tool: &str) {
         let ran = self.0.run(&[tool]);
         assert_eq!(ran.code, 0, "{tool}: {}", ran.out);
     }
 
-    fn mid(&self, file: &str, text: &str) {
+    pub fn mid(&self, file: &str, text: &str) {
         self.0.write(&format!("ws/mid/{file}"), text);
     }
 
-    fn gone(&self, file: &str) {
+    pub fn gone(&self, file: &str) {
         fs::remove_file(self.0.at(&format!("ws/mid/{file}"))).unwrap();
     }
 }
 
-fn caught(ran: &Ran, what: &str) -> Option<String> {
+pub fn caught(ran: &Ran, what: &str) -> Option<String> {
     let seen = ran.code != 0 && ran.out.lines().any(|l| l.contains("ERROR") && l.contains(what));
     (!seen).then(|| format!("{what} was missed: {}", ran.out))
 }
 
-fn none(missed: Vec<String>) {
+pub fn none(missed: Vec<String>) {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
@@ -131,7 +131,11 @@ fn a_comment_is_found_in_every_kind_of_file_and_a_kind_nobody_reads_is_refused()
     missed.extend(caught(&shop.0.run(&["rules"]), "mid/latin.rs"));
     shop.gone("latin.rs");
     none(missed);
-    for (file, text) in [("seed", "# not code\n"), ("a.json", "{}\n"), ("a.patch", "+// x\n")] {
+    for (file, text) in [
+        ("fuzz/corpus/a/seed", "# not code\n"),
+        ("a.json", "{}\n"),
+        ("a.patch", "+// x\n"),
+    ] {
         shop.mid(file, text);
         shop.holds("rules");
     }
@@ -328,7 +332,7 @@ fn what_a_repository_may_reach_is_left_alone() {
     for (file, text) in [
         ("src/near.rs", "const A: &str = include_str!(\"../src/data.txt\");\n"),
         ("x.sh", "$WS/mid/tools/run.sh; $WS/low/src/lib.rs; ../tools/run.sh\n"),
-        ("vendor/x.sh", "../high/tools/run.sh\n"),
+        ("patches/x.sh", "../high/tools/run.sh\n"),
         ("x.lock", "../high/tools/run.sh\n"),
     ] {
         shop.mid(file, text);

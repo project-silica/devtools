@@ -268,7 +268,16 @@ fn a_path_is_judged_by_where_it_leads() {
         "services/other",
     );
     symlink(s.0.at("outside"), s.0.at("ws/services/crates/link")).unwrap();
-    s.forbids("services", "other = { path = \"crates/link\" }", "other leaves");
+    s.wrong("a link that leads outside", &["services/crates/link leads to"]);
+    s.with("services", "other = { path = \"crates/link\" }");
+    let ran = s.run();
+    assert!(
+        ran.code == 1 && ran.out.contains("dependency other leaves"),
+        "{}",
+        ran.out
+    );
+    fs::remove_file(s.0.at("ws/services/crates/link")).unwrap();
+    s.with("services", "");
     s.forbids(
         "engine",
         "[package.metadata]\nx = { path = \"../services\", y = \"../services/crates\" }",
@@ -285,6 +294,11 @@ fn every_manifest_is_read_and_one_that_cannot_be_is_named() {
     fs::remove_dir_all(s.0.at("ws/base/fuzz")).unwrap();
     krate(&s.0, "ws/base/vendor/x", "x", &engine);
     krate(&s.0, "ws/base/target/x", "x", &engine);
+    let sum = |file: &str| {
+        let bytes = fs::read(s.0.at("ws/base/vendor/x").join(file)).unwrap();
+        format!("{}  {file}\n", devtools::sha256::hex(&bytes))
+    };
+    s.0.write("ws/base/vendor/x/SHA256SUMS", &(sum("Cargo.toml") + &sum("src/lib.rs")));
     s.right("what is vendored or built is not ours");
     s.with(
         "engine",

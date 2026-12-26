@@ -265,8 +265,9 @@ fn a_fork_is_tested_in_the_crates_that_are_ours() {
     let remark = ["/", "/ why\n"].concat();
     shop.file("a/src/lib.rs", &format!("{remark}pub fn   one( ) {{ panic!() }}\n"));
     shop.file("README.md", "See [the guide](GUIDE.md).\n");
-    shop.file("tools/list", "\n");
+    shop.file("tools/list.txt", "\n");
     shop.file("silica/Cargo.lock", "version = 4\n");
+    shop.0.stands("engine");
     let ran = shop.test();
     let last = ran.out.lines().last().unwrap_or_default();
     assert!(
@@ -332,6 +333,7 @@ fn only_a_fork_may_hold_a_crate_with_nothing_to_run_here() {
         "engine",
         "upstream = \"https://x.invalid/engine\"\nowned = [\"Cargo.toml\"]\n",
     )]);
+    shop.0.stands("engine");
     let alone = package("c", &format!("{library}\n[workspace]\n"));
     shop.file("silica/c/Cargo.toml", &alone);
     shop.file(

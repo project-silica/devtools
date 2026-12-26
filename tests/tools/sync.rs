@@ -441,3 +441,42 @@ fn a_module_that_is_missing_is_checked_out_and_one_that_is_there_is_left() {
     shop.right(&["alpha"]);
     assert_eq!(git(&module, &["rev-parse", "HEAD"]), moved);
 }
+
+#[test]
+fn a_fork_comes_with_the_commit_of_its_upstream_it_stands_on() {
+    let mut b = Bench::new("sync-fork");
+    b.env = rust_homes();
+    b.write(".gitconfig", "[protocol \"file\"]\nallow = always\n");
+    let base = remote(&b, "fork", None);
+    let from = b.at("remotes/fork");
+    git(&from, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    b.write("remotes/fork/ours/a.txt", "a\n");
+    let pin = commit(&from, "ours");
+    let url = format!("file://{}", from.display());
+    let more = "upstream = \"https://x.invalid/fork\"\nowned = [\"ours\"]\n";
+    let list = |base: &str| {
+        let entry = format!("commit = \"{pin}\"\nurl = \"{url}\"\nbase = \"{base}\"\n{more}");
+        b.lists(&[("fork", &entry)]);
+    };
+    list(&base);
+    let clone = b.at("ws/fork");
+    let holds = |commit: &str| {
+        let mut ask = std::process::Command::new("git");
+        let ask = ask.args(["cat-file", "-e", commit]).current_dir(&clone);
+        ask.output().unwrap().status.success()
+    };
+    for way in ["cloned by it", "cloned before"] {
+        let ran = b.run(&["sync", "fork"]);
+        assert_eq!(ran.code, 0, "{way}: {}", ran.out);
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), pin, "{way}");
+        assert!(holds(&base), "{way}: {}", ran.out);
+        assert!(!holds(&format!("{pin}^")), "{way}: its history came with it");
+        fs::remove_dir_all(&clone).unwrap();
+        git(&b.at("ws"), &["clone", "-q", "--depth=1", &url, "fork"]);
+        assert!(!holds(&base));
+    }
+    list(&"1".repeat(40));
+    let ran = b.run(&["sync", "fork"]);
+    let says = "SKIP: sync: cannot fetch 111111111111, the commit fork stands on\n";
+    assert!(ran.code == 0 && ran.out.contains(says), "{}", ran.out);
+}

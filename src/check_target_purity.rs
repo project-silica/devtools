@@ -34,7 +34,7 @@ const RULES: [Rule; 8] = [
     ("poses as Hermit", every, hermit),
     ("poses as no system or a generic one", every, generic),
     ("tells CMake of another system", every, cmake),
-    ("defines another system's macro", every, macros),
+    ("defines another system's macro", built, macros),
     ("asks for another system's functions", written, gnu),
     ("builds the compiler's runtime for bare metal", every, bare_metal),
     ("names a path of another system", program, ambient),
@@ -43,6 +43,10 @@ const RULES: [Rule; 8] = [
 
 fn every(_: &str) -> bool {
     true
+}
+
+fn built(file: &str) -> bool {
+    !file.starts_with("scripts/")
 }
 
 fn written(file: &str) -> bool {
@@ -150,9 +154,12 @@ fn impure(repo: &Repo, dir: &Path) -> Result<Vec<String>, String> {
         }
         let compiles = repo.group != GROUPS[0] || repo.name == "os" && COMPILES.contains(&file.as_str());
         let rules: Vec<&Rule> = RULES.iter().filter(|(_, held, _)| compiles && held(&file)).collect();
+        let tests = repo.upstream.is_some() && file.split('/').any(|part| part == "test");
         let bytes = fs::read(dir.join(&file)).map_err(|e| format!("{place}: {e}"))?;
         for (number, line) in (1..).zip(String::from_utf8_lossy(&bytes).lines()) {
-            let found = rules.iter().filter(|(.., wrong)| wrong(line)).map(|(what, ..)| *what);
+            let runs = tests && line.contains("RUN: ");
+            let found = rules.iter().filter(|(.., wrong)| !runs && wrong(line));
+            let found = found.map(|(what, ..)| *what);
             let found = found.chain(home(line).then_some("names somebody's home directory"));
             bad.extend(found.map(|what| format!("{place}:{number} {what}: {}", line.trim())));
         }

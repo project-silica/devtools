@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub const NO_BASE: &str = "base = \"0000000000000000000000000000000000000000\"\n";
+
 pub struct Bench {
     pub dir: PathBuf,
     pub env: Vec<(String, String)>,
@@ -48,9 +50,27 @@ impl Bench {
             };
             let group = part("group", "group = \"core\"\n".into());
             let commit = part("commit", format!("commit = \"{}\"\n", "0".repeat(40)));
-            format!("[repos.\"{name}\"]\n{group}{commit}{rest}\n")
+            let base = if rest.contains("upstream = ") {
+                part("base", NO_BASE.into())
+            } else {
+                String::new()
+            };
+            format!("[repos.\"{name}\"]\n{group}{commit}{base}{rest}\n")
         };
         self.write("ws/workspace.toml", &repos.iter().map(entry).collect::<String>());
+    }
+
+    pub fn stands(&self, repo: &str) {
+        let dir = self.at("ws").join(repo);
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "theirs", "--allow-empty"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        let list = fs::read_to_string(self.at("ws/workspace.toml")).unwrap();
+        let heads = [format!("[repos.\"{repo}\"]\n"), format!("[repos.{repo}]\n")];
+        let (before, own) = list.split_at(heads.iter().find_map(|h| list.find(h.as_str())).unwrap());
+        let own = own.replacen(NO_BASE, &format!("base = \"{base}\"\n"), 1);
+        self.write("ws/workspace.toml", &format!("{before}{own}"));
     }
 
     pub fn script(&self, path: &str, text: &str) {

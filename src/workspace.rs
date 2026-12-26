@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "workspace.toml";
 pub const GROUPS: [&str; 3] = ["core", "products", "toolchain"];
 const HOME: &str = "https://github.com/project-silica";
-const NAMED: &str = "*[Ss]ilica*";
+const NAMED: &str = ":(icase)*silica*";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Repo {
@@ -22,7 +22,9 @@ pub struct Repo {
     pub publishes: Vec<String>,
     pub apart: Vec<String>,
     pub upstream: Option<String>,
+    pub base: Option<String>,
     pub owned: Vec<String>,
+    pub taken: Vec<String>,
     pub interpreter: Vec<String>,
     pub modules: Vec<String>,
     pub links: Vec<String>,
@@ -85,12 +87,14 @@ impl Repo {
             "path" => self.path = self.path.is_empty().then(|| text(value))??,
             "url" => self.url = self.url.is_empty().then(|| text(value))??,
             "upstream" => self.upstream = Some(self.upstream.is_none().then(|| text(value))??),
+            "base" => self.base = Some(self.base.is_none().then(|| text(value))??),
             _ => {
                 let held = match key {
                     "needs" => &mut self.needs,
                     "publishes" => &mut self.publishes,
                     "apart" => &mut self.apart,
                     "owned" => &mut self.owned,
+                    "taken" => &mut self.taken,
                     "interpreter" => &mut self.interpreter,
                     "modules" => &mut self.modules,
                     "links" => &mut self.links,
@@ -126,10 +130,16 @@ impl Repo {
         if !is_commit(&self.commit) {
             return Some(format!("{name} needs one whole commit"));
         }
-        if self.upstream.is_none() && !self.owned.is_empty() {
-            return Some(format!("{name} is no fork: all its files are ours (owned)"));
+        let fork = [&self.owned, &self.taken].iter().any(|p| !p.is_empty()) || self.base.is_some();
+        if self.upstream.is_none() && fork {
+            return Some(format!(
+                "{name} is no fork: all its files are ours (owned, taken, base)"
+            ));
         }
-        let paths = [&self.owned, &self.interpreter, &self.modules, &self.links];
+        if self.base.as_ref().is_some_and(|b| !is_commit(b)) {
+            return Some(format!("{name} stands on one whole commit of its upstream (base)"));
+        }
+        let paths = [&self.owned, &self.taken, &self.interpreter, &self.modules, &self.links];
         let mut paths = paths.into_iter().flatten();
         paths
             .find(|p| !inner_path(p))
@@ -433,6 +443,12 @@ mod tests {
         refused(&listed("needs = [\"a\"\n"), "a list without its end");
         refused(&listed("# why\n"), "no setting");
         refused(&listed("owned = [\"x\"]\n"), "is no fork");
+        refused(&listed("taken = [\"x\"]\n"), "is no fork");
+        refused(&listed(&format!("base = \"{PIN}\"\n")), "is no fork");
+        refused(
+            &listed("upstream = \"u\"\nbase = \"main\"\n"),
+            "one whole commit of its upstream",
+        );
         refused(&listed("interpreter = [\"../x\"]\n"), "no path inside it");
         refused(&listed("links = [\"src/b\"]\n"), "links src/b");
         refused(&format!("{0}{0}", listed("")), "listed twice");

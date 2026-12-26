@@ -255,6 +255,11 @@ impl Workspace {
         self.root.join(&repo.name)
     }
 
+    pub fn only(&self, args: &[String]) -> Option<&Repo> {
+        let [name] = args else { return None };
+        self.manifest.repo(name)
+    }
+
     pub fn unlisted(&self) -> Vec<String> {
         let dirs = entries(&self.root).into_iter().filter(|d| d.join(".git").exists());
         let names = dirs.map(|d| name(&d));

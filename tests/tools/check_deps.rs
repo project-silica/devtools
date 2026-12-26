@@ -397,3 +397,21 @@ fn a_vendored_crate_is_the_published_one() {
         &["Cargo.lock: \"dep\" has no checksum"],
     );
 }
+
+#[test]
+fn one_repository_is_judged_without_the_others() {
+    let s = Shop::new("deps-one");
+    s.with("base", "libsys = { path = \"../engine/libsys\" }");
+    let engine = s.0.run(&["check-deps", "engine"]);
+    assert_eq!((engine.code, engine.out.as_str()), (0, "CHECK-DEPS: OK (engine)\n"));
+    let base = s.0.run(&["check-deps", "base"]);
+    assert_eq!((base.code, base.out.matches("ERROR:").count()), (1, 1), "{}", base.out);
+    for wrong in [&["nobody"][..], &["base", "engine"]] {
+        let ran = s.0.run(&[&["check-deps"], wrong].concat());
+        assert!(
+            ran.code == 2 && ran.out.contains("usage: dev check-deps"),
+            "{}",
+            ran.out
+        );
+    }
+}

@@ -1,32 +1,51 @@
+use crate::check_deps::plain;
 use crate::files::{under, walk};
 use crate::git::listed;
 use crate::rules::theirs;
 use crate::workspace::{Workspace, plain_name};
 use crate::{Done, Stop, stop};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const TABLE: &str = "spec/UNSAFE_MODULES.md";
 
 pub fn run(args: &[String]) -> Done {
-    if let Some(arg) = args.first() {
-        println!("usage: dev check-docs");
-        return stop(format!("unknown argument: {arg}"));
-    }
     let workspace = Workspace::find()?;
-    let mut bad = unsafe_modules(&workspace.root);
-    bad.extend(unsafe_paths(&workspace));
-    bad.extend(copied_sources(&workspace.root));
-    bad.extend(references(&workspace.root, "workshop", &workspace.root));
-    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
-        bad.extend(references(&workspace.root, &repo.name, &dir));
-    }
+    let bad = match (args, workspace.only(args)) {
+        ([], _) => everywhere(&workspace),
+        (_, Some(repo)) => references(&workspace, &repo.name, &workspace.dir(repo)),
+        _ => {
+            return stop(format!(
+                "{} is not understood here (usage: dev check-docs [repository])",
+                args.join(" ")
+            ));
+        }
+    };
     bad.iter().for_each(|b| println!("ERROR: check-docs: {b}"));
     if !bad.is_empty() {
         return Err(Stop::Failed);
     }
     println!("CHECK-DOCS: OK");
     Ok(())
+}
+
+fn everywhere(workspace: &Workspace) -> Vec<String> {
+    let root = &workspace.root;
+    let mut bad = unsafe_modules(root);
+    bad.extend(unsafe_paths(workspace));
+    bad.extend(copied_sources(root));
+    bad.extend(references(workspace, "workshop", root));
+    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
+        bad.extend(references(workspace, &repo.name, &dir));
+    }
+    bad
+}
+
+fn elsewhere(workspace: &Workspace, path: &Path) -> bool {
+    let to = plain(path);
+    let name = under(&to, &workspace.root).iter().next().unwrap_or_default();
+    let repo = workspace.manifest.repos.iter().find(|r| name == r.name.as_str());
+    repo.is_some_and(|r| !workspace.dir(r).join(".git").exists())
 }
 
 fn cells(line: &str) -> Vec<&str> {
@@ -182,7 +201,8 @@ fn documents_named(line: &str) -> Vec<&str> {
     named
 }
 
-fn references(root: &Path, repo: &str, dir: &Path) -> Vec<String> {
+fn references(workspace: &Workspace, repo: &str, dir: &Path) -> Vec<String> {
+    let root = &workspace.root;
     if !dir.join(".git").exists() {
         return Vec::new();
     }
@@ -206,7 +226,8 @@ fn references(root: &Path, repo: &str, dir: &Path) -> Vec<String> {
                 }
             }
             let linked = links(line).into_iter().filter(|_| guide);
-            let linked = linked.filter(|l| !path.with_file_name("").join(l).exists());
+            let absent = |to: PathBuf| !to.exists() && !elsewhere(workspace, &to);
+            let linked = linked.filter(|l| absent(path.with_file_name("").join(l)));
             let called = tools(line).into_iter().filter(|_| has_tools && (guide || flow));
             let called = called.filter(|t| !root.join(t).exists() && !dir.join(t).exists());
             for gone in linked.chain(called) {

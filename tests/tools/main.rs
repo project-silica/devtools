@@ -2,6 +2,7 @@ mod attacks;
 mod bench;
 mod check_deps;
 mod check_docs;
+mod check_protocols;
 mod landed;
 mod pin;
 mod relations;

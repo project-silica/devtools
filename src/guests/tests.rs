@@ -1,6 +1,6 @@
 use super::{Content, Ends, Package, Service, Test, Tests, declared, fill};
 use crate::json::Json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const SAYS: &str = r#""lines":["the guest says so"]"#;
 
@@ -14,7 +14,11 @@ fn package(name: &str, guests: &str) -> Package {
         dir: PathBuf::from(format!("/ws/system/{name}")),
         place: format!("system/{name}"),
         programs: vec![name.into()],
-        examples: vec!["load".into()],
+        examples: ["disk", "twin"]
+            .iter()
+            .filter(|n| **n == name)
+            .map(|_| "load".into())
+            .collect(),
         service: Some(Service {
             start: format!("check:{name}"),
             ..Service::default()
@@ -236,4 +240,55 @@ fn names_in_a_text_are_filled_and_other_braces_stay() {
         Ok("disk /d,{}{ {\"a\"} /d".into())
     );
     assert!(fill("disk {disc}", &value).unwrap_err().contains("{disc}"));
+}
+
+#[test]
+fn lines_that_need_not_come_are_nothing_to_look_for() {
+    for times in ["0", "\"..3\"", "\"0..\""] {
+        let own = format!(r#""t":{{"lines":[{{"line":"a line","times":{times}}}]}}"#);
+        refused(&own, "looks for nothing");
+    }
+    read(r#""t":{"lines":[{"line":"a line","times":"..3"}],"order":["another line"]}"#).unwrap();
+}
+
+#[test]
+fn a_program_is_named_once_in_its_repository() {
+    let own = one(r#""program":"load","boot":{"b":{}},"tests":["a"]"#);
+    let twin = |repo: &str| Package {
+        repo: repo.into(),
+        ..package("twin", "")
+    };
+    declared(&[package("init", ""), package("disk", &own), twin("kernel")]).unwrap();
+    let faults = declared(&[package("init", ""), package("disk", &own), twin("system")]).unwrap_err();
+    assert!(
+        faults[0].contains("t: twin has a program load too, and cargo builds both at one place"),
+        "{faults:?}"
+    );
+}
+
+#[test]
+fn a_check_may_start_a_service_that_only_the_image_has() {
+    let own = |start: &str| {
+        one(&format!(
+            r#""services":["guestcheck program=disk memory=22 start=check:{start}"],"checks":["guest"]"#
+        ))
+    };
+    read(&own("guest")).unwrap();
+    refused(&own("other"), "no service starts at check:guest");
+}
+
+#[test]
+fn what_a_crate_is_built_from_is_apart_from_what_its_tests_use() {
+    let json = Json::parse(
+        r#"{"name":"disk","manifest_path":"/ws/system/disk/Cargo.toml","targets":[],"dependencies":[
+        {"name":"a","kind":null,"path":"/ws/system/a"},{"name":"b","kind":"build","path":"/ws/idl/b"},
+        {"name":"c","kind":"dev","path":"/ws/system/c"},{"name":"d","kind":null}],
+        "metadata":{"silica":{"drivers":[],"guests":{}},"docs":{"rs":{}},"slica":{"guest":{}}}}"#,
+    );
+    let disk = Package::read("system", Path::new("/ws/system"), &json.unwrap()).unwrap();
+    let at = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(disk.uses, at(&["/ws/system/a", "/ws/idl/b"]));
+    assert_eq!(disk.tests_use, at(&["/ws/system/c"]));
+    assert_eq!((disk.place.as_str(), disk.bundle), ("system/disk", false));
+    assert_eq!(disk.unread, ["guests", "slica"]);
 }

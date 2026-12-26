@@ -333,6 +333,10 @@ fn a_fork_is_tested_in_the_crates_that_are_ours() {
         shop.file(&format!("{dir}/src/lib.rs"), LIB);
     }
     shop.passes(2);
+    let guest = "\n[workspace]\n\n[package.metadata.silica.guest.up]\nlines = [\"it is up\"]\n";
+    shop.file("tools/c/Cargo.toml", &package("c", guest));
+    shop.fails(&["engine/tools/c/Cargo.toml declares a guest test, and is no crate of engine's workspace"]);
+    shop.file("tools/c/Cargo.toml", &package("c", "\n[workspace]\n"));
     shop.file("tools/c/src/lib.rs", &LIB.replace("one(), 1", "one(), 2"));
     shop.fails(&["test is_one ... FAILED", "left: 1"]);
     shop.file("tools/c/src/lib.rs", &LIB.replace("    1\n", "  1\n"));
@@ -437,4 +441,43 @@ fn what_is_built_for_silica_is_built_by_the_cargo_that_is_handed_in() {
     );
     shop.0.write("cargo.sh.fails", "build");
     shop.fails(&["ERROR: test: cargo build --locked --release --target one-silica -p a -p b failed"]);
+}
+
+#[test]
+fn a_guest_test_that_nothing_reads_is_told() {
+    let shop = Shop::new("test-guests-unread");
+    shop.file(
+        "b/src/main.rs",
+        "fn main() {\n    let _ = std::env::args().any(|a| a == \"hold\");\n}\n",
+    );
+    let guest = "\n[package.metadata.silica.guest.up]\nroot = \"b\"\nlines = [\"the guest says so\"]\n";
+    for (table, key) in [
+        ("silica.guests.up", "guests"),
+        ("silica.gest.up", "gest"),
+        ("silcia.guest.up", "silcia"),
+    ] {
+        shop.file("a/Cargo.toml", &package("a", &guest.replace("silica.guest.up", table)));
+        shop.fails(&["ERROR: test: engine/a/Cargo.toml: ", &format!("nothing reads {key:?}")]);
+    }
+    shop.file("a/Cargo.toml", &package("a", guest));
+    shop.passes(2);
+    shop.file("a/apart/Cargo.toml", &(package("apart", guest) + "\n[workspace]\n"));
+    shop.fails(&[
+        "ERROR: test: engine/a/apart/Cargo.toml declares a guest test, and is no crate of engine's workspace",
+    ]);
+    fs::remove_dir_all(shop.0.at("ws/engine/a/apart")).unwrap();
+    for (word, why) in [
+        ("b.hold=1", None),
+        ("b.hold", None),
+        ("b.hodl=1", Some("b reads no word \"hodl\"")),
+        ("c.hold=1", Some("no program is named c")),
+        ("held=1", Some("nothing reads the word \"held\"")),
+        ("hold=1", None),
+    ] {
+        shop.file("a/Cargo.toml", &package("a", &format!("{guest}words = [\"{word}\"]\n")));
+        match why {
+            None => drop(shop.passes(2)),
+            Some(why) => shop.fails(&[&format!("ERROR: test: engine/a/Cargo.toml: up: {why} (words)")]),
+        }
+    }
 }

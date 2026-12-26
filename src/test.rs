@@ -1,6 +1,6 @@
 use crate::cargo::metadata;
 use crate::git::{listed, quiet};
-use crate::guests::{Package, declared};
+use crate::guests::{Package, declared, unheard_words, unread};
 use crate::json::Json;
 use crate::rules::theirs;
 use crate::workspace::{Repo, Workspace};
@@ -108,19 +108,24 @@ fn become_it(_: &mut Command) -> io::Error {
 }
 
 fn declarations(workspace: &Workspace, repo: &Repo) -> Result<bool, Stop> {
-    if repo.upstream.is_some() {
-        return Ok(true);
+    let dir = workspace.dir(repo);
+    let mut all = Vec::new();
+    if repo.upstream.is_none() && dir.join("Cargo.toml").is_file() {
+        all = Package::all(&repo.name, &dir)?;
     }
-    let mut all = Package::all(&repo.name, &workspace.dir(repo))?;
-    if !all.iter().any(Package::declares) {
-        return Ok(true);
+    let mut faults = unread(&repo.name, &dir, &all);
+    if all.iter().any(Package::declares) {
+        let below = workspace.manifest.below(&repo.name);
+        let below = workspace.cloned().filter(|(r, _)| below.contains(r.name.as_str()));
+        let ours = below.filter(|(r, dir)| r.upstream.is_none() && dir.join("Cargo.toml").is_file());
+        for (repo, dir) in ours {
+            all.extend(Package::all(&repo.name, &dir)?);
+        }
     }
-    let below = workspace.manifest.below(&repo.name);
-    let below = workspace.cloned().filter(|(r, _)| below.contains(r.name.as_str()));
-    for (repo, dir) in below.filter(|(_, dir)| dir.join("Cargo.toml").is_file()) {
-        all.extend(Package::all(&repo.name, &dir)?);
+    match declared(&all) {
+        Ok(tests) => faults.extend(unheard_words(&tests, &all)),
+        Err(more) => faults.extend(more),
     }
-    let faults = declared(&all).err().unwrap_or_default();
     faults.iter().for_each(|f| println!("ERROR: test: {f}"));
     Ok(faults.is_empty())
 }

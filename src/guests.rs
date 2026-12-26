@@ -1,12 +1,28 @@
 use crate::cargo::metadata;
+use crate::files::walk;
+use crate::git::quiet;
 use crate::json::Json;
 use crate::lines::{Line, word};
 use crate::workspace::plain_name;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const ARCHES: [&str; 3] = ["amd64", "aarch64", "riscv64"];
 pub const INIT: &str = "init";
 const MANUAL: &str = "devtools/README.md tells them all";
+const OURS: &str = "silica";
+const GUEST: &str = "guest";
+const READ: [&str; 8] = [
+    GUEST,
+    "service",
+    "checks",
+    "drivers",
+    "config",
+    "dma",
+    "targets",
+    "test-also-for",
+];
+const TOLD_WORDS: [&str; 2] = ["kernel", "boot-uefi"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -79,9 +95,12 @@ pub struct Package {
     pub programs: Vec<String>,
     pub examples: Vec<String>,
     pub uses: Vec<PathBuf>,
+    pub tests_use: Vec<PathBuf>,
+    pub bundle: bool,
     pub service: Option<Service>,
     pub checks: Vec<String>,
     pub guests: Vec<(String, Json)>,
+    pub unread: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -479,9 +498,8 @@ impl Boot {
     }
 
     fn fault(&self, disks: &[Disk], alone: bool, all: &[Package]) -> Option<String> {
-        let nothing = [&self.lines, &self.order, &self.alarms]
-            .iter()
-            .all(|says| says.is_empty());
+        let mut says = self.lines.iter().chain(&self.order).chain(&self.alarms);
+        let nothing = says.all(|say| say.least == 0);
         if nothing && self.tests == Tests::Named(Vec::new()) && !matches!(self.ends, Ends::Until(_)) {
             return Some("looks for nothing: name the tests, lines or alarms the guest must say".into());
         }
@@ -504,7 +522,11 @@ impl Boot {
                 self.root
             ));
         }
-        let started = |check: &str| all.iter().any(|p| p.checks.iter().any(|c| c == check));
+        let started = |check: &str| {
+            let own = format!("start=check:{check}");
+            let own = self.services.iter().any(|line| line.split(' ').any(|word| word == own));
+            own || all.iter().any(|p| p.checks.iter().any(|c| c == check))
+        };
         if let Some(check) = self.checks.iter().find(|c| !started(c)) {
             return Some(format!("no service starts at check:{check} (checks)"));
         }
@@ -543,6 +565,14 @@ impl Test {
                     let (place, name) = (&package.place, &package.name);
                     return Err(format!(
                         "the program {program} is missing: {name} has no {place}/examples/{program}.rs"
+                    ));
+                }
+                let twin =
+                    |p: &&Package| p.repo == package.repo && p.dir != package.dir && p.examples.contains(program);
+                if let Some(twin) = all.iter().find(twin) {
+                    return Err(format!(
+                        "{} has a program {program} too, and cargo builds both at one place: rename one",
+                        twin.name
                     ));
                 }
                 if boots.is_empty() {
@@ -608,9 +638,16 @@ impl Package {
             let of = json.list("targets").iter().filter(|t| kinds(t, kind));
             of.filter_map(|t| t.text("name").map(String::from)).collect()
         };
-        let built = |d: &&Json| d.text("kind") != Some("dev");
-        let uses = json.list("dependencies").iter().filter(built);
-        let ours = json.get("metadata").and_then(|m| m.get("silica"));
+        let uses = |built: bool| {
+            let of = json.list("dependencies").iter();
+            let of = of.filter(move |d| (d.text("kind") != Some("dev")) == built);
+            of.filter_map(|d| d.text("path").map(PathBuf::from)).collect()
+        };
+        let ours = json.get("metadata").and_then(|m| m.get(OURS));
+        let other = table(json.get("metadata")).iter();
+        let other = other.filter(|(key, held)| key != OURS && held.get(GUEST).is_some());
+        let unread = table(ours).iter().filter(|(key, _)| !READ.contains(&key.as_str()));
+        let unread = unread.chain(other).map(|(key, _)| key.clone()).collect();
         let service = ours.and_then(|s| s.get("service")).map(|s| Service {
             start: s.text("start").unwrap_or_default().into(),
             provides: s.text("provides").unwrap_or_default().into(),
@@ -633,10 +670,13 @@ impl Package {
             },
             programs: targets("bin"),
             examples: targets("example"),
-            uses: uses.filter_map(|d| d.text("path").map(PathBuf::from)).collect(),
+            uses: uses(true),
+            tests_use: uses(false),
+            bundle: dir.join("silica-app.toml").is_file(),
             service,
             checks,
-            guests: table(ours.and_then(|s| s.get("guest"))).to_vec(),
+            guests: table(ours.and_then(|s| s.get(GUEST))).to_vec(),
+            unread,
             dir,
         })
     }
@@ -658,6 +698,8 @@ pub fn declared(all: &[Package]) -> Result<Vec<Test>, Vec<String>> {
     let (mut tests, mut faults): (Vec<Test>, _) = (Vec::new(), Vec::new());
     for package in all {
         let manifest = format!("{}/Cargo.toml", package.place);
+        let unread = package.unread.iter();
+        faults.extend(unread.map(|key| format!("{manifest}: nothing reads {key:?} of a crate's metadata ({MANUAL})")));
         for (name, json) in &package.guests {
             let at = format!("{manifest}: {name}");
             let before = faults.len();
@@ -689,6 +731,71 @@ pub fn declared(all: &[Package]) -> Result<Vec<Test>, Vec<String>> {
         }
     }
     if faults.is_empty() { Ok(tests) } else { Err(faults) }
+}
+
+pub fn unread(repo: &str, dir: &Path, all: &[Package]) -> Vec<String> {
+    let table = format!("metadata.{OURS}.{GUEST}");
+    let told = quiet(dir, &["grep", "--untracked", "-lF", &table, "--", "*Cargo.toml"]);
+    let told = told.unwrap_or_default();
+    let known = |file: &&str| !all.iter().any(|p| p.dir.join("Cargo.toml") == dir.join(file));
+    let says =
+        |file| format!("{repo}/{file} declares a guest test, and is no crate of {repo}'s workspace: nothing reads it");
+    told.lines().filter(known).map(says).collect()
+}
+
+fn written(dir: &Path, text: &[String; 2]) -> bool {
+    let mut found = false;
+    walk(dir, &|name| name != "target", &mut |file| {
+        let rust = !found && file.extension().is_some_and(|e| e == "rs");
+        found |= rust && fs::read_to_string(file).is_ok_and(|source| text.iter().any(|t| source.contains(t)));
+    });
+    found
+}
+
+fn unheard(word: &str, boot: &Boot, all: &[Package]) -> Option<String> {
+    let key = word.split('=').next().unwrap_or(word);
+    let (whose, key) = key
+        .split_once('.')
+        .map_or((None, key), |(whose, key)| (Some(whose), key));
+    let mut added = boot.services.iter().filter_map(|line| line.split(' ').next());
+    if whose.is_some_and(|w| added.any(|name| name == w)) {
+        return None;
+    }
+    let of = |p: &&Package| match whose {
+        Some(whose) => p.name == whose || p.programs.iter().any(|b| b == whose),
+        None => p.programs.contains(&boot.root) || TOLD_WORDS.contains(&p.name.as_str()),
+    };
+    let mut open: Vec<&Package> = all.iter().filter(of).collect();
+    if open.is_empty() {
+        return Some(format!("no program is named {} (words)", whose.unwrap_or_default()));
+    }
+    let (text, mut seen) = ([format!("\"{key}\""), format!("\"{key}=")], Vec::new());
+    while let Some(package) = open.pop() {
+        if seen.contains(&&package.dir) {
+            continue;
+        }
+        if written(&package.dir, &text) {
+            return None;
+        }
+        seen.push(&package.dir);
+        open.extend(all.iter().filter(|p| package.uses.contains(&p.dir)));
+    }
+    Some(match whose {
+        Some(whose) => format!("{whose} reads no word {key:?} (words)"),
+        None => format!("nothing reads the word {key:?} (words)"),
+    })
+}
+
+pub fn unheard_words(tests: &[Test], all: &[Package]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for test in tests {
+        let place = all.iter().find(|p| p.dir == test.dir).map_or("", |p| &p.place);
+        for boot in &test.boots {
+            let lost = boot.words.iter().filter_map(|word| unheard(word, boot, all));
+            faults.extend(lost.map(|why| format!("{place}/Cargo.toml: {}: {why}", test.name)));
+        }
+    }
+    faults
 }
 
 #[cfg(test)]

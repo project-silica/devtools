@@ -33,7 +33,7 @@ pub fn run(args: &[String]) -> Done {
         return stop(format!("{} has no Cargo.toml in {}", repo.name, dir.display()));
     }
     let all = metadata(&dir, &manifest).ok_or_else(|| format!("cargo cannot read {}", manifest.display()))?;
-    let target = match env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+    let target = match env::var_os("CARGO_TARGET_DIR") {
         Some(target) => env::current_dir().map_err(|e| e.to_string())?.join(target),
         None => workspace.cache(&workspace.out()?, &repo.name).join("target"),
     };
@@ -45,7 +45,7 @@ pub fn run(args: &[String]) -> Done {
         bad.iter().for_each(|b| println!("ERROR: test: {b}"));
         good &= bad.is_empty();
     }
-    good &= crates.cargo("fmt", &["fmt", "--all", "--check"], None)?.is_some();
+    good &= crates.cargo("fmt", &["fmt", "--check"], None)?.is_some();
     let targets: &[&str] = if crates.hosted {
         &["--all-targets"]
     } else {
@@ -119,13 +119,14 @@ fn count(said: &str) -> usize {
 }
 
 fn has(cpu: &str) -> Result<bool, Stop> {
-    match cpu {
-        #[cfg(target_arch = "x86_64")]
-        "x86-64-v3" => Ok(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2")),
-        #[cfg(not(target_arch = "x86_64"))]
-        "x86-64-v3" => Ok(false),
-        _ => stop(format!("no processor is known as {cpu:?}")),
+    if cpu != "x86-64-v3" {
+        return stop(format!("no processor is known as {cpu:?}"));
     }
+    #[cfg(target_arch = "x86_64")]
+    let known = is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let known = false;
+    Ok(known)
 }
 
 impl Crates {

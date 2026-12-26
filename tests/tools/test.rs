@@ -50,6 +50,9 @@ impl Shop {
         let ran = self.test();
         assert_eq!(ran.code, 1, "{}", ran.out);
         assert_eq!(ran.out.lines().last(), Some("TEST: FAILED (engine)"), "{}", ran.out);
+        for noise in ["... ok\n", " Compiling ", " Finished ", " Running "] {
+            assert!(!ran.out.contains(noise), "{noise:?} in {}", ran.out);
+        }
         for part in why {
             assert!(ran.out.contains(part), "{part:?} in {}", ran.out);
         }
@@ -160,4 +163,66 @@ fn the_repository_one_stands_in_is_tested() {
         "{}",
         ran.out
     );
+}
+
+#[test]
+fn any_step_that_fails_alone_fails_the_run() {
+    let shop = Shop::new("test-alone");
+    let remark = ["/", "/ why\n"].concat();
+    let raw = [
+        "\npub fn raw() -> u8 {\n    let a = 1;\n    ",
+        "unsafe { std::ptr::read(&a) }\n}\n",
+    ]
+    .concat();
+    for (what, text, why) in [
+        ("a comment", format!("{remark}{LIB}"), "ERROR: rules: comments: "),
+        (
+            "unsafe code",
+            format!("{LIB}{raw}"),
+            "ERROR: test: engine/a/src/lib.rs has",
+        ),
+        ("the format", LIB.replace("    1\n", "  1\n"), "ERROR: test: cargo fmt"),
+        (
+            "a lint",
+            LIB.replace("    1\n", "    return 1;\n"),
+            "ERROR: test: cargo clippy",
+        ),
+        ("a test", LIB.replace("one(), 1", "one(), 2"), "ERROR: test: cargo test"),
+    ] {
+        shop.file("a/src/lib.rs", &text);
+        let ran = shop.test();
+        let errors: Vec<&str> = ran.out.lines().filter(|l| l.starts_with("ERROR: ")).collect();
+        assert_eq!((ran.code, errors.len()), (1, 1), "{what}: {}", ran.out);
+        assert!(errors[0].starts_with(why), "{what}: {}", ran.out);
+    }
+}
+
+#[test]
+fn what_is_built_goes_where_it_was_asked_to() {
+    let mut shop = Shop::new("test-target");
+    shop.passes(2);
+    assert!(shop.0.at("ws/target/cache").is_dir() && !shop.0.at("elsewhere").exists());
+    shop.0.env.push(("CARGO_TARGET_DIR".into(), "elsewhere".into()));
+    shop.passes(2);
+    assert!(shop.0.at("elsewhere/debug").is_dir());
+}
+
+#[test]
+fn a_repository_is_judged_by_its_own_files_only() {
+    let shop = Shop::new("test-own");
+    shop.0.write("ws/idl/rt/Cargo.toml", &package("rt", ""));
+    shop.0.write("ws/idl/rt/src/lib.rs", "pub fn   rt( ) { }\n");
+    shop.file(
+        "a/Cargo.toml",
+        &package("a", "\n[dependencies]\nrt = { path = \"../../idl/rt\" }\n"),
+    );
+    let lock = fs::read_to_string(shop.0.at("ws/engine/Cargo.lock")).unwrap();
+    let lock = lock.replacen("\"0.0.0\"\n", "\"0.0.0\"\ndependencies = [\n \"rt\",\n]\n", 1);
+    shop.file(
+        "Cargo.lock",
+        &format!("{lock}\n[[package]]\nname = \"rt\"\nversion = \"0.0.0\"\n"),
+    );
+    shop.passes(2);
+    shop.file("b/src/lib.rs", &LIB.replace("    1\n", "  1\n"));
+    shop.fails(&["ERROR: test: cargo fmt"]);
 }

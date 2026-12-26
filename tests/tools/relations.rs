@@ -113,3 +113,39 @@ fn a_product_is_held_to_the_interpreter_rule() {
     );
     refused(&b, "rules", &["player/run.sh:2"]);
 }
+
+#[test]
+fn a_fork_keeps_its_licence_notice_and_no_other_comment() {
+    let b = Bench::new("rules-notice");
+    let fork = "upstream = \"https://x.invalid/engine\"\nowned = [\"ours\"]\n";
+    b.lists(&[("engine", fork), ("os", "")]);
+    let (open, close) = (["/", "*"].concat(), ["*", "/"].concat());
+    let notice = format!(
+        "{open} This Source Code Form is subject to the terms of the Mozilla Public\n * License, v. 2.0. If a copy of the MPL was not distributed with this\n * file, You can obtain one at https://mozilla.org/MPL/2.0/. {close}\n\n"
+    );
+    let code = "pub fn a() {}\n";
+    for repo in ["engine", "os"] {
+        b.write(&format!("ws/{repo}/ours/a.rs"), &format!("{notice}{code}"));
+        git(&b.at(&format!("ws/{repo}")), &["init", "-q"]);
+    }
+    let judged = |repo: &str| b.run(&["rules", repo]);
+    assert_eq!(judged("engine").code, 0, "{}", judged("engine").out);
+    assert_eq!(judged("os").code, 1, "a repository of ours has no such notice");
+    let remark = ["/", "/ why\n"].concat();
+    for (text, why) in [
+        (format!("{notice}{remark}{code}"), "a comment after it"),
+        (format!("{code}{notice}"), "a notice that opens no file"),
+        (format!("{}{code}", notice.replace("Mozilla", "Other")), "another text"),
+        (
+            format!("{}{code}", notice.replace(&close, &format!("and more {close}"))),
+            "a remark in it",
+        ),
+    ] {
+        b.write("ws/engine/ours/a.rs", &text);
+        assert_eq!(judged("engine").code, 1, "{why}: {text}");
+    }
+    b.write("ws/engine/ours/a.rs", &format!("{notice}{remark}{code}"));
+    assert_eq!(b.run(&["rules", "--strip", "engine"]).code, 0);
+    let left = fs::read_to_string(b.at("ws/engine/ours/a.rs")).unwrap();
+    assert_eq!(left, format!("{notice}{code}"));
+}

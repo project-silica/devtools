@@ -266,6 +266,7 @@ fn a_fork_is_tested_in_the_crates_that_are_ours() {
     shop.file("a/src/lib.rs", &format!("{remark}pub fn   one( ) {{ panic!() }}\n"));
     shop.file("README.md", "See [the guide](GUIDE.md).\n");
     shop.file("tools/list", "\n");
+    shop.file("silica/Cargo.lock", "version = 4\n");
     let ran = shop.test();
     let last = ran.out.lines().last().unwrap_or_default();
     assert!(

@@ -77,9 +77,8 @@ fn ours(repo: &Repo, dir: &Path) -> Result<Vec<String>, String> {
         return Ok(vec![String::new()]);
     }
     let files = listed(dir, &repo.ours())?.into_iter().filter(|f| !theirs(f));
-    Ok(files
-        .filter_map(|f| f.strip_suffix("/Cargo.lock").map(String::from))
-        .collect())
+    let locked = files.filter_map(|f| f.strip_suffix("/Cargo.lock").map(String::from));
+    Ok(locked.filter(|d| dir.join(d).join("Cargo.toml").is_file()).collect())
 }
 
 fn kept(check: Done) -> bool {

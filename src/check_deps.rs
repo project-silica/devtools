@@ -1,5 +1,5 @@
 use crate::cargo::metadata;
-use crate::files::{entries, under, walk};
+use crate::files::{under, walk};
 use crate::git::{listed, quiet};
 use crate::json::Json;
 use crate::rules::theirs;
@@ -186,15 +186,12 @@ impl Repos<'_> {
     fn unlisted(&self) -> Vec<String> {
         let strays = self.workspace.unlisted().into_iter();
         let strays = strays.map(|n| error(format!("{n} is a repository workspace.toml does not list")));
-        let repos = self
-            .workspace
-            .manifest
-            .repos
-            .iter()
-            .map(|r| (&r.name, self.workspace.dir(r)));
-        let bare = repos.filter(|(_, d)| !d.join(".git").exists() && !entries(d).is_empty());
         strays
-            .chain(bare.map(|(n, _)| error(format!("{n} is there and is no repository"))))
+            .chain(
+                self.workspace
+                    .bare()
+                    .map(|n| error(format!("{n} is there and is no repository"))),
+            )
             .collect()
     }
 

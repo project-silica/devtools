@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
     let table = fs::read_to_string(workspace.root.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
     let mut bad = Vec::new();
-    for (repo, dir) in workspace.cloned_of(&groups) {
+    for (repo, dir) in workspace.judged(&groups)? {
         if repo.upstream.is_some() {
             continue;
         }

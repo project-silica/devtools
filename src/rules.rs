@@ -655,6 +655,16 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
     Ok(said)
 }
 
+impl Rule {
+    fn name(self) -> &'static str {
+        match self {
+            Rule::Comments => "comments",
+            Rule::Interpreters => "interpreters",
+            Rule::Strip => "strip",
+        }
+    }
+}
+
 const USAGE: &str = "usage: dev rules [--strip] [--group core|products|toolchain | repository]...";
 
 pub fn run(args: &[String]) -> Done {
@@ -665,7 +675,7 @@ pub fn run(args: &[String]) -> Done {
     let mut named = named.to_vec();
     if by_group {
         let (_, groups) = groups(&named, &[], USAGE)?;
-        let cloned = workspace.cloned_of(&groups);
+        let cloned = workspace.judged(&groups)?;
         named = cloned.iter().map(|(r, _)| r.name.clone()).collect();
         named.extend(workspace.root.join(".git").exists().then(|| "workshop".into()));
     }
@@ -693,7 +703,7 @@ pub fn run(args: &[String]) -> Done {
     for (name, dir, only, except) in &places {
         for rule in rules {
             for line in check(*rule, dir, only, except)? {
-                println!("ERROR: rules: {name}/{line}");
+                println!("ERROR: rules: {}: {name}/{line}", rule.name());
                 clean = false;
             }
         }

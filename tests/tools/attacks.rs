@@ -254,3 +254,45 @@ fn a_document_names_only_what_exists() {
     none(missed);
     shop.holds("check-docs");
 }
+
+#[test]
+fn a_repository_git_does_not_know_is_never_passed_over() {
+    let shop = Shop::new("attack-bare");
+    fs::rename(shop.0.at("ws/mid/.git"), shop.0.at("away")).unwrap();
+    let judges = ["check-deps", "check-unsafe", "rules"];
+    none(judges.iter().filter_map(|t| caught(&shop.0.run(&[t]), "mid")).collect());
+    LISTED
+        .iter()
+        .for_each(|r| fs::remove_dir_all(shop.0.at("ws").join(r)).unwrap());
+    none(
+        judges
+            .iter()
+            .filter_map(|t| caught(&shop.0.run(&[t]), "none of"))
+            .collect(),
+    );
+}
+
+#[test]
+fn the_shared_tools_are_oss_and_only_the_names_of_what_was_judged_are_said() {
+    let b = Bench::new("attack-tools");
+    b.lists(&[("os", ""), ("mid", ""), ("absent", "")]);
+    let tool = ["tools", "/run.sh"].concat();
+    b.write(&format!("ws/os/{tool}"), "true\n");
+    b.write("ws/mid/a.sh", "true\n");
+    std::os::unix::fs::symlink(["os", "/tools"].concat(), b.at("ws/tools")).unwrap();
+    for repo in ["os", "mid"] {
+        git(&b.at("ws").join(repo), &["init", "-q"]);
+        git(&b.at("ws").join(repo), &["add", "-A"]);
+    }
+    git(&b.at("ws"), &["init", "-q"]);
+    let ran = b.run(&["check-deps"]);
+    assert_eq!((ran.code, ran.out.as_str()), (0, "CHECK-DEPS: OK (os mid)\n"));
+    b.write("ws/mid/a.sh", &format!("../{tool}\n"));
+    none(
+        caught(&b.run(&["check-deps"]), &format!("reaches {tool}"))
+            .into_iter()
+            .collect(),
+    );
+    b.write("ws/mid/a.sh", "see absent/thing and ../absent/\n");
+    assert_eq!(b.run(&["check-deps"]).code, 0);
+}

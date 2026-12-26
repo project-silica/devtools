@@ -266,11 +266,25 @@ impl Workspace {
         all.filter(|(_, dir)| dir.join(".git").exists())
     }
 
-    pub fn cloned_of(&self, groups: &[String]) -> Vec<(&Repo, PathBuf)> {
+    pub fn bare(&self) -> impl Iterator<Item = &str> {
+        let repos = self.manifest.repos.iter().map(|r| (r, self.dir(r)));
+        let bare = repos.filter(|(_, d)| !d.join(".git").exists() && !entries(d).is_empty());
+        bare.map(|(r, _)| r.name.as_str())
+    }
+
+    pub fn judged(&self, groups: &[String]) -> Result<Vec<(&Repo, PathBuf)>, String> {
         let wanted: Vec<&str> = self.of(groups).iter().map(|r| r.name.as_str()).collect();
-        self.cloned()
+        if let Some(bare) = self.bare().find(|n| wanted.contains(n)) {
+            return Err(format!("{bare} is there and is no repository"));
+        }
+        let found: Vec<_> = self
+            .cloned()
             .filter(|(r, _)| wanted.contains(&r.name.as_str()))
-            .collect()
+            .collect();
+        if found.is_empty() {
+            return Err("none of the repositories asked for is cloned".into());
+        }
+        Ok(found)
     }
 
     pub fn of(&self, groups: &[String]) -> Vec<&Repo> {

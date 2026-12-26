@@ -373,3 +373,24 @@ fn a_repository_by_name_comes_with_what_it_needs_and_nothing_else() {
     shop.wrong(&["beta"], 2, "beta is no repository of the workspace");
     shop.wrong(&["alpha", "--group", "core"], 2, "a repository or a group, not both");
 }
+
+#[test]
+fn a_repository_is_cloned_where_the_workspace_says() {
+    let shop = Shop::new("sync-path");
+    let text = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let said = "[repos.\".dot\"]\n";
+    assert!(text.contains(said), "{text}");
+    shop.b.write(
+        "ws/workspace.toml",
+        &text.replace(said, &format!("{said}path = \"dot\"\n")),
+    );
+    shop.right(&[]);
+    assert_eq!(shop.head("dot"), shop.dot);
+    assert!(!shop.at(".dot").exists());
+    let deps = shop.b.run(&["landed"]);
+    assert!(
+        deps.out.contains(".dot") && !deps.out.contains("does not list"),
+        "{}",
+        deps.out
+    );
+}

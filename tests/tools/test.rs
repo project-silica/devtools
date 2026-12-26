@@ -469,9 +469,9 @@ fn a_guest_test_that_nothing_reads_is_told() {
     for (word, why) in [
         ("b.hold=1", None),
         ("b.hold", None),
-        ("b.hodl=1", Some("b reads no word \"hodl\"")),
+        ("b.hodl=1", Some("no program reads the word \"hodl\"")),
         ("c.hold=1", Some("no program is named c")),
-        ("held=1", Some("nothing reads the word \"held\"")),
+        ("held=1", Some("no program reads the word \"held\"")),
         ("hold=1", None),
     ] {
         shop.file("a/Cargo.toml", &package("a", &format!("{guest}words = [\"{word}\"]\n")));

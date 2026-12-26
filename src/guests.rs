@@ -761,13 +761,16 @@ fn unheard(word: &str, boot: &Boot, all: &[Package]) -> Option<String> {
     if whose.is_some_and(|w| added.any(|name| name == w)) {
         return None;
     }
-    let of = |p: &&Package| match whose {
+    let known = |p: &&Package| match whose {
         Some(whose) => p.name == whose || p.programs.iter().any(|b| b == whose),
         None => p.programs.contains(&boot.root) || TOLD_WORDS.contains(&p.name.as_str()),
     };
-    let mut open: Vec<&Package> = all.iter().filter(of).collect();
+    let mut open: Vec<&Package> = all.iter().filter(known).collect();
     if open.is_empty() {
         return Some(format!("no program is named {} (words)", whose.unwrap_or_default()));
+    }
+    if whose.is_some() {
+        open.splice(0..0, all);
     }
     let (text, mut seen) = ([format!("\"{key}\""), format!("\"{key}=")], Vec::new());
     while let Some(package) = open.pop() {
@@ -780,10 +783,7 @@ fn unheard(word: &str, boot: &Boot, all: &[Package]) -> Option<String> {
         seen.push(&package.dir);
         open.extend(all.iter().filter(|p| package.uses.contains(&p.dir)));
     }
-    Some(match whose {
-        Some(whose) => format!("{whose} reads no word {key:?} (words)"),
-        None => format!("nothing reads the word {key:?} (words)"),
-    })
+    Some(format!("no program reads the word {key:?} (words)"))
 }
 
 pub fn unheard_words(tests: &[Test], all: &[Package]) -> Vec<String> {

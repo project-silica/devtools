@@ -431,6 +431,32 @@ fn one_repository_is_judged_without_the_others() {
 }
 
 #[test]
+fn what_is_needed_for_tests_only_is_in_nothing_that_ships() {
+    let s = Shop::new("deps-tests");
+    s.right("a repository that may ship what it needs");
+    let list = fs::read_to_string(s.0.at("ws/workspace.toml")).unwrap();
+    let engine = "[repos.\"engine\"]\n";
+    s.0.write(
+        "ws/workspace.toml",
+        &list.replace(engine, &format!("{engine}tests_with = [\"base\"]\n")),
+    );
+    s.wrong(
+        "a dependency that ships",
+        &["engine/engine depends on base/idlc", "in its tests only"],
+    );
+    let ships = fs::read_to_string(s.0.at("ws/engine/Cargo.toml")).unwrap();
+    for (table, good) in [("build-dependencies", false), ("dev-dependencies", true)] {
+        let moved = ships.replace("idlc = ", &format!("\n[{table}]\nidlc = "));
+        assert_ne!(moved, ships);
+        s.0.write("ws/engine/Cargo.toml", &moved);
+        match good {
+            true => s.right(table),
+            false => s.wrong(table, &["base/idlc", "in its tests only"]),
+        }
+    }
+}
+
+#[test]
 fn a_crate_that_waits_for_the_owner_is_open_and_any_other_is_an_error() {
     let s = Shop::new("deps-open");
     let item = |repo: &str, owner: bool, crates: &str| {

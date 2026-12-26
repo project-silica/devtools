@@ -1,5 +1,6 @@
 use crate::cargo::metadata;
 use crate::git::{listed, quiet};
+use crate::guests::{Package, declared, unheard_words, unread};
 use crate::json::Json;
 use crate::rules::theirs;
 use crate::workspace::{Repo, Workspace};
@@ -7,11 +8,13 @@ use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_target_pu
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-const USAGE: &str = "usage: dev test [repository]";
+const USAGE: &str = "usage: dev test [repository] | dev test --guest [NAME...|all] [option...]";
+const GUESTS: &str = "guests";
 const HANDED: &str = "SILICA_CARGO";
 
 struct Crates {
@@ -26,6 +29,11 @@ struct Crates {
 
 pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
+    if let [first, rest @ ..] = args
+        && first == "--guest"
+    {
+        return guests(&workspace, rest);
+    }
     let repo = match args {
         [] => here(&workspace)?,
         [name] => match workspace.manifest.repo(name) {
@@ -49,6 +57,7 @@ pub fn run(args: &[String]) -> Done {
     if published(repo, &dir) {
         good &= kept(check_protocols::run(&[]));
     }
+    good &= declarations(&workspace, repo)?;
     let (mut passed, mut bare) = (0, None);
     for crates in &ours {
         match crates.test()? {
@@ -70,6 +79,55 @@ pub fn run(args: &[String]) -> Done {
         began.elapsed().as_secs()
     );
     Ok(())
+}
+
+fn guests(workspace: &Workspace, args: &[String]) -> Done {
+    let runner = workspace.setting(GUESTS);
+    if runner.is_empty() {
+        return stop(format!(
+            "the workspace names no runner of guest tests ({GUESTS} = \"..\")"
+        ));
+    }
+    let runner = workspace.root.join(runner);
+    let mut run = Command::new(&runner);
+    let why = become_it(run.args(args).env("SILICA_WS", &workspace.root));
+    stop(format!(
+        "{} does not start: {why} (the repository it is in must be cloned: dev sync)",
+        runner.display()
+    ))
+}
+
+#[cfg(unix)]
+fn become_it(run: &mut Command) -> io::Error {
+    std::os::unix::process::CommandExt::exec(run)
+}
+
+#[cfg(not(unix))]
+fn become_it(_: &mut Command) -> io::Error {
+    io::ErrorKind::Unsupported.into()
+}
+
+fn declarations(workspace: &Workspace, repo: &Repo) -> Result<bool, Stop> {
+    let dir = workspace.dir(repo);
+    let mut all = Vec::new();
+    if repo.upstream.is_none() && dir.join("Cargo.toml").is_file() {
+        all = Package::all(&repo.name, &dir)?;
+    }
+    let mut faults = unread(&repo.name, &dir, &all);
+    if all.iter().any(Package::declares) {
+        let below = workspace.manifest.below(&repo.name);
+        let below = workspace.cloned().filter(|(r, _)| below.contains(r.name.as_str()));
+        let ours = below.filter(|(r, dir)| r.upstream.is_none() && dir.join("Cargo.toml").is_file());
+        for (repo, dir) in ours {
+            all.extend(Package::all(&repo.name, &dir)?);
+        }
+    }
+    match declared(&all) {
+        Ok(tests) => faults.extend(unheard_words(&tests, &all)),
+        Err(more) => faults.extend(more),
+    }
+    faults.iter().for_each(|f| println!("ERROR: test: {f}"));
+    Ok(faults.is_empty())
 }
 
 fn ours(repo: &Repo, dir: &Path) -> Result<Vec<String>, String> {
@@ -160,9 +218,9 @@ impl Crates {
         let untested = |t: &&Json| t.get("test") == Some(&Json::Bool(false));
         let elsewhere = |kinds: &[&str]| targets().filter(untested).any(|t| of(t, kinds));
         let linted: &[&str] = if elsewhere(&["lib", "rlib", "staticlib", "cdylib"]) {
-            &["--tests"]
+            &["--tests", "--examples"]
         } else if elsewhere(&["bin"]) {
-            &["--lib", "--tests"]
+            &["--lib", "--tests", "--examples"]
         } else {
             &["--all-targets"]
         };

@@ -104,7 +104,9 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, branch: Option<&str>, up
         if update && quiet(&dir, &[&ANY_REMOTE[..], &["fetch", "--quiet", url]].concat()).is_none() {
             println!("SKIP: sync: cannot fetch {name} (no network?)");
         }
-        if quiet(&dir, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_none() {
+        let on = quiet(&dir, &["symbolic-ref", "-q", "--short", "HEAD"]);
+        let asked = branch.is_some() && on.as_deref() == branch;
+        if !asked && quiet(&dir, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_none() {
             return Err(format!("{name} lacks pinned commit {pin}"));
         }
         let origin = quiet(&dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();

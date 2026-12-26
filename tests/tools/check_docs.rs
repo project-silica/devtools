@@ -43,6 +43,17 @@ fn the_unsafe_list_is_a_table_with_paths() {
     }
     fs::write(&list, "# Unsafe\n").unwrap();
     one_error(&b, "missing markdown table header");
+    for half in [
+        "| Repo | Path | Why |\n",
+        "| --- | --- | --- |\n",
+        "Repo | Path\n| --- | --- |\n",
+        "| Repo\n| --- | --- |\n",
+    ] {
+        fs::write(&list, half).unwrap();
+        one_error(&b, "missing markdown table header");
+    }
+    fs::write(&list, "|\n| Repo | Path |\n| --- | --- |\n").unwrap();
+    one_error(&b, "expected 3 table columns");
     fs::remove_file(&list).unwrap();
     one_error(&b, "spec/UNSAFE_MODULES.md: missing");
 }

@@ -31,6 +31,15 @@ A crate that has faster code for a newer processor asks for a second run of its 
 test-also-for = "x86-64-v3"
 ```
 
+A crate that is built for Silica names the targets:
+
+```toml
+[package.metadata.silica]
+targets = ["amd64-projectsilica-silica"]
+```
+
+`dev test` then lints and builds it for each, with the cargo that `SILICA_CARGO` names. Without that variable it says what it left out (`SKIP`).
+
 ## Test
 
 ```sh

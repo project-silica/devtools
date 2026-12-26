@@ -344,3 +344,43 @@ fn only_a_fork_may_hold_a_crate_with_nothing_to_run_here() {
     shop.file("silica/c/src/lib.rs", &format!("  {elsewhere}"));
     shop.fails(&["ERROR: test: cargo fmt"]);
 }
+
+#[test]
+fn what_is_built_for_silica_is_built_by_the_cargo_that_is_handed_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut shop = Shop::new("test-handed");
+    let targets = |of: &str| format!("\n[package.metadata.silica]\ntargets = [{of}]\n");
+    shop.file(
+        "a/Cargo.toml",
+        &package("a", &targets("\"one-silica\", \"two-silica\"")),
+    );
+    shop.file("b/Cargo.toml", &package("b", &targets("\"one-silica\"")));
+    let ran = shop.passes(2);
+    for target in ["one-silica", "two-silica"] {
+        let says = format!("SKIP: test: engine for {target}: SILICA_CARGO names no cargo that builds for it\n");
+        assert!(ran.out.contains(&says), "{}", ran.out);
+    }
+    shop.0.write(
+        "cargo.sh",
+        "#!/bin/sh\necho \"$CARGO_TARGET_DIR $*\" >>\"$0.said\"\ntest \"$1\" != \"$(cat \"$0.fails\")\"\n",
+    );
+    let (handed, said) = (shop.0.at("cargo.sh"), shop.0.at("cargo.sh.said"));
+    fs::set_permissions(&handed, fs::Permissions::from_mode(0o755)).unwrap();
+    shop.0.write("cargo.sh.fails", "nothing");
+    shop.0.env.push(("SILICA_CARGO".into(), handed.display().to_string()));
+    let ran = shop.passes(2);
+    assert!(!ran.out.contains("SKIP"), "{}", ran.out);
+    let all = fs::read_to_string(&said).unwrap();
+    let asked: Vec<&str> = all.lines().filter_map(|l| Some(l.split_once("/target ")?.1)).collect();
+    assert_eq!(
+        asked,
+        [
+            "clippy --locked --release --target one-silica -p a -p b -- -D warnings",
+            "build --locked --release --target one-silica -p a -p b",
+            "clippy --locked --release --target two-silica -p a -- -D warnings",
+            "build --locked --release --target two-silica -p a",
+        ]
+    );
+    shop.0.write("cargo.sh.fails", "build");
+    shop.fails(&["ERROR: test: cargo build --locked --release --target one-silica -p a -p b failed"]);
+}

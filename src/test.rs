@@ -4,6 +4,7 @@ use crate::json::Json;
 use crate::rules::theirs;
 use crate::workspace::{Repo, Workspace};
 use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_target_purity, check_unsafe, rules, stop};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::process::Command;
 use std::time::Instant;
 
 const USAGE: &str = "usage: dev test [repository]";
+const HANDED: &str = "SILICA_CARGO";
 
 struct Crates {
     name: String,
@@ -19,6 +21,7 @@ struct Crates {
     linted: &'static [&'static str],
     tested: bool,
     again: Vec<(String, String)>,
+    silica: BTreeMap<String, Vec<String>>,
 }
 
 pub fn run(args: &[String]) -> Done {
@@ -165,11 +168,17 @@ impl Crates {
             &["--all-targets"]
         };
         let tested = !targets().all(|t| untested(&t));
-        let again = |p: &&Json| {
-            let cpu = p.get("metadata")?.get("silica")?.text("test-also-for")?;
-            Some((p.text("name")?.to_string(), cpu.to_string()))
-        };
-        let again = packages.iter().filter_map(again).collect();
+        let says = packages.iter().filter_map(|p| {
+            let silica = p.get("metadata")?.get("silica")?;
+            Some((p.text("name")?.to_string(), silica))
+        });
+        let (mut again, mut silica) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
+        for (name, says) in says {
+            for target in says.list("targets").iter().filter_map(word) {
+                silica.entry(target.to_string()).or_default().push(name.clone());
+            }
+            again.extend(says.text("test-also-for").map(|cpu| (name, cpu.to_string())));
+        }
         Ok(Crates {
             name,
             dir,
@@ -177,17 +186,44 @@ impl Crates {
             linted,
             tested,
             again,
+            silica,
         })
     }
 
     fn test(&self) -> Result<Option<usize>, Stop> {
-        let mut good = self.cargo("fmt", &["fmt", "--check"], None)?.is_some();
-        if !self.tested {
+        let formatted = self.cargo("fmt", &["fmt", "--check"], None)?.is_some();
+        let passed = if self.tested {
+            self.here()?
+        } else {
             println!("SKIP: test: nothing of {} is built for this machine", self.name);
-            return Ok(good.then_some(0));
+            Some(0)
+        };
+        let built = self.for_silica()?;
+        Ok(passed.filter(|_| formatted && built))
+    }
+
+    fn for_silica(&self) -> Result<bool, Stop> {
+        let mut good = true;
+        for (target, packages) in &self.silica {
+            let Some(cargo) = env::var_os(HANDED) else {
+                let name = &self.name;
+                println!("SKIP: test: {name} for {target}: {HANDED} names no cargo that builds for it");
+                continue;
+            };
+            let named: Vec<&str> = packages.iter().flat_map(|p| ["-p", p]).collect();
+            let all = [&["--locked", "--release", "--target", target][..], &named].concat();
+            let lint = [&["clippy"], &all[..], &["--", "-D", "warnings"]].concat();
+            for (step, args) in [("clippy", lint), ("build", [&["build"], &all[..]].concat())] {
+                let step = format!("{step} for {target}");
+                good &= self.run(Command::new(&cargo), &step, &args)?.is_some();
+            }
         }
+        Ok(good)
+    }
+
+    fn here(&self) -> Result<Option<usize>, Stop> {
         let lint = [&["clippy", "--locked"], self.linted, &["--", "-D", "warnings"]].concat();
-        good &= self.cargo("clippy", &lint, None)?.is_some();
+        let mut good = self.cargo("clippy", &lint, None)?.is_some();
         let mut passed = 0;
         let mut tests = vec![(vec!["test", "--locked", "--no-fail-fast"], None)];
         for (name, cpu) in &self.again {
@@ -209,18 +245,22 @@ impl Crates {
     }
 
     fn cargo(&self, step: &str, args: &[&str], cpu: Option<&str>) -> Result<Option<String>, Stop> {
-        let began = Instant::now();
         let mut cargo = Command::new("cargo");
+        let Some(cpu) = cpu else {
+            return self.run(cargo, step, args);
+        };
+        cargo.env("RUSTFLAGS", format!("-Ctarget-cpu={cpu}"));
+        self.run(cargo, &format!("{step} for {cpu}"), args)
+    }
+
+    fn run(&self, mut cargo: Command, step: &str, args: &[&str]) -> Result<Option<String>, Stop> {
+        let began = Instant::now();
         cargo.args(args).current_dir(&self.dir);
         cargo
             .env("CARGO_TARGET_DIR", &self.target)
             .env("CARGO_TERM_COLOR", "never");
-        if let Some(cpu) = cpu {
-            cargo.env("RUSTFLAGS", format!("-Ctarget-cpu={cpu}"));
-        }
         let out = cargo.output().map_err(|e| format!("cannot run cargo: {e}"))?;
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        let step = cpu.map_or(step.to_string(), |c| format!("{step} for {c}"));
         if out.status.success() {
             println!("test: {step} ok ({} s)", began.elapsed().as_secs());
             return Ok(Some(said));

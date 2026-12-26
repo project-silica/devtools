@@ -545,14 +545,19 @@ fn what_is_built_for_silica_poses_as_no_other_system() {
 fn a_repository_is_reached_where_it_is_cloned() {
     let b = Bench::new("relations-place");
     b.lists(&[("mid", ""), (".github", "path = \"ci\"\n")]);
-    b.write("ws/ci/actions/run.sh", "true\n");
+    let place = ["ci/", "actions"].concat();
+    b.write(&format!("ws/{place}/run.sh"), "true\n");
     for repo in ["mid", "ci"] {
         fs::create_dir_all(b.at("ws").join(repo)).unwrap();
         git(&b.at("ws").join(repo), &["init", "-q"]);
     }
     b.write("ws/mid/tools/a.sh", &["..", "/.github/actions\n"].concat());
     assert_eq!(b.run(&["check-deps"]).code, 0, "a workflow of its own");
-    b.write("ws/mid/tools/a.sh", "\"$WS/ci/actions/run.sh\"\n");
+    b.write("ws/mid/tools/a.sh", &format!("\"$WS/{place}/run.sh\"\n"));
     let ran = b.run(&["check-deps"]);
-    assert!(ran.code == 1 && ran.out.contains("reaches ci/actions"), "{}", ran.out);
+    assert!(
+        ran.code == 1 && ran.out.contains(&format!("reaches {place}")),
+        "{}",
+        ran.out
+    );
 }

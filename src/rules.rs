@@ -721,6 +721,15 @@ pub enum Rule {
     Strip,
 }
 
+const NOTICE: &str = "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. \
+    If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
+
+fn is_notice(comment: &str) -> bool {
+    let marks = |w: &&str| !["/*", "*", "*/", "//", "#"].contains(w);
+    let words = comment.split_whitespace().filter(marks);
+    words.eq(NOTICE.split(' '))
+}
+
 pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     for name in listed(root, only)? {
@@ -747,7 +756,7 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
                 continue;
             }
         };
-        let found = match (rule, kind(&name, &text)) {
+        let mut found = match (rule, kind(&name, &text)) {
             (Rule::Interpreters, _) => mentions(&text),
             (_, Reads::As(kind)) => comments(kind, &text),
             (_, Reads::Data) => continue,
@@ -758,6 +767,9 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
                 continue;
             }
         };
+        if !only.is_empty() {
+            found.retain(|r| r.start != 0 || !is_notice(&text[r.clone()]));
+        }
         if found.is_empty() {
             continue;
         }

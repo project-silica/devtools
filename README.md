@@ -82,7 +82,7 @@ A guest passes when it ends the way it declares and says everything it declares 
 | `arch` | The machines, `["amd64"]` if not said. |
 | `alone` | Runs before the others with the machine to itself, because it measures time. |
 | `nightly` | Left out of a change's tests. |
-| `also_for` | Crates whose change also needs this test and that nothing else ties to it. |
+| `also_for` | Crates whose change also needs this test and that nothing else ties to it. The driver of a device that `machine` adds is one: a guest that runs a driver its test does not name fails. |
 | `needs_host` | `kvm`, `3d`, `sudo`, or a program that must be installed. Without it the test is skipped, by name and reason. |
 | `each` | `each.NAME` is a test of its own: what is said beside it, and this. `{each}` is its name. |
 | `program`, `boot` | See below. |

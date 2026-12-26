@@ -129,3 +129,32 @@ fn a_tool_that_a_guide_names_is_the_workshops_or_its_own() {
     fs::write(&list, format!("{good}| engine | `gone/` | why |\n")).unwrap();
     one_error(&b, "engine has no gone/");
 }
+
+#[test]
+fn one_repository_is_judged_by_its_own_documents() {
+    let b = documented("docs-one");
+    b.lists(&[("engine", ""), ("services", ""), ("later", "")]);
+    for repo in ["engine", "services"] {
+        b.write(&format!("ws/{repo}/README.md"), "# It\n");
+        git(&b.at("ws").join(repo), &["init", "-q"]);
+    }
+    b.write("ws/services/README.md", "[gone](GONE.md)\n");
+    b.write("ws/engine/README.md", "[not cloned](../later/README.md)\n");
+    let engine = b.run(&["check-docs", "engine"]);
+    assert_eq!((engine.code, engine.out.as_str()), (0, "CHECK-DOCS: OK\n"));
+    b.write("ws/engine/README.md", "[cloned](../services/GONE.md)\n");
+    let engine = b.run(&["check-docs", "engine"]);
+    assert_eq!(
+        (engine.code, engine.out.matches("ERROR:").count()),
+        (1, 1),
+        "{}",
+        engine.out
+    );
+    assert!(engine.out.contains("engine/README.md:1: names ../services/GONE.md"));
+    let nobody = b.run(&["check-docs", "nobody"]);
+    assert!(
+        nobody.code == 2 && nobody.out.contains("usage: dev check-docs"),
+        "{}",
+        nobody.out
+    );
+}

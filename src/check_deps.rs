@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 
 const LAW: &str = "(not allowed: spec/SPEC.md section 4, Dependencies)";
-const USAGE: &str = "usage: dev check-deps [--group core|products|toolchain]...";
+const USAGE: &str = "usage: dev check-deps [--group core|products|toolchain]... | [repository]";
 
 struct Repos<'a> {
     crates: Vec<String>,
@@ -22,9 +22,12 @@ struct Repos<'a> {
 }
 
 pub fn run(args: &[String]) -> Done {
-    let (_, groups) = groups(args, &[], USAGE)?;
     let workspace = Workspace::find()?;
-    let wanted = workspace.of(&groups);
+    let one = workspace.only(args);
+    let wanted = match one {
+        Some(repo) => vec![repo],
+        None => workspace.of(&groups(args, &[], USAGE)?.1),
+    };
     let real = |(r, d): (_, PathBuf)| Some((r, fs::canonicalize(d).ok()?));
     let dirs: Vec<(&Repo, PathBuf)> = workspace.cloned().filter_map(real).collect();
     let there = |r: &Repo| Some(top(&dirs.iter().find(|(d, _)| d.name == r.name)?.1));
@@ -42,7 +45,7 @@ pub fn run(args: &[String]) -> Done {
         dirs,
         tops,
     };
-    let mut lines = repos.unlisted();
+    let mut lines = if one.is_some() { Vec::new() } else { repos.unlisted() };
     let looked: Vec<Vec<String>> = thread::scope(|s| {
         let repos = &repos;
         let looks: Vec<_> = repos
@@ -148,7 +151,7 @@ fn linked<'a>(line: &'a str, file: &str) -> Option<(&'a str, &'a str)> {
     (!name.is_empty()).then(|| (&line[from..at + OURS.len() + name.len()], name))
 }
 
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

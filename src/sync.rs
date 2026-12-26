@@ -5,10 +5,11 @@ use crate::git::{git, quiet};
 use crate::pin::{faults, short};
 use crate::workspace::{Out, Repo, Workspace};
 use crate::{Done, Stop, groups};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-const USAGE: &str = "usage: dev sync [--update] [--branch NAME] [--group core|products|toolchain]...";
+const USAGE: &str = "usage: dev sync [--update] [--branch NAME] [--group core|products|toolchain]... | [repository]...";
 const ANY_REMOTE: [&str; 2] = ["-c", "protocol.allow=always"];
 const NOTHING_BEHIND: [&str; 4] = ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"];
 
@@ -21,13 +22,42 @@ fn branch(args: &[String]) -> Result<(Option<&str>, Vec<String>), String> {
     Ok((Some(name.as_str()).filter(|n| !["", "main"].contains(n)), rest))
 }
 
+fn named(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let value = |i: usize| i > 0 && args[i - 1] == "--group";
+    let mut parts = (Vec::new(), Vec::new());
+    for (i, arg) in args.iter().enumerate() {
+        let name = !arg.is_empty() && !arg.starts_with('-') && !value(i);
+        if name { &mut parts.0 } else { &mut parts.1 }.push(arg.clone());
+    }
+    parts
+}
+
+fn chosen<'a>(workspace: &'a Workspace, names: &[String], groups: &[String]) -> Result<Vec<&'a Repo>, String> {
+    if names.is_empty() {
+        return Ok(workspace.of(groups));
+    }
+    if !groups.is_empty() {
+        return Err(format!("a repository or a group, not both ({USAGE})"));
+    }
+    let mut wanted = BTreeSet::new();
+    for name in names {
+        let repo = workspace.manifest.repo(name);
+        let repo = repo.ok_or_else(|| format!("{name} is no repository of the workspace ({USAGE})"))?;
+        wanted.insert(repo.name.as_str());
+        wanted.extend(workspace.manifest.below(name));
+    }
+    let all = workspace.manifest.repos.iter();
+    Ok(all.filter(|r| wanted.contains(r.name.as_str())).collect())
+}
+
 pub fn run(args: &[String]) -> Done {
     let (branch, rest) = branch(args)?;
+    let (names, rest) = named(&rest);
     let (flags, groups) = groups(&rest, &["--update"], USAGE)?;
     let workspace = Workspace::find()?;
     let out = workspace.out()?;
     let mut good = true;
-    for repo in workspace.of(&groups) {
+    for repo in chosen(&workspace, &names, &groups)? {
         if let Err(why) = clone(&workspace, &out, repo, branch, !flags.is_empty()) {
             println!("ERROR: sync: {why}");
             good = false;

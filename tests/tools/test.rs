@@ -1,6 +1,7 @@
 use crate::bench::{Bench, Ran, git, rust_homes};
 use std::fs;
 
+const LOWER: &str = "ws/idl";
 const LIB: &str = "pub fn one() -> u32 {\n    1\n}\n\n#[test]\nfn is_one() {\n    assert_eq!(one(), 1);\n}\n";
 
 struct Shop(Bench);
@@ -210,11 +211,18 @@ fn what_is_built_goes_where_it_was_asked_to() {
 #[test]
 fn a_repository_is_judged_by_its_own_files_only() {
     let shop = Shop::new("test-own");
-    shop.0.write("ws/idl/rt/Cargo.toml", &package("rt", ""));
-    shop.0.write("ws/idl/rt/src/lib.rs", "pub fn   rt( ) { }\n");
+    shop.0
+        .lists(&[("idl", "publishes = [\"rt\"]\n"), ("engine", "needs = [\"idl\"]\n")]);
+    shop.0.write(&format!("{LOWER}/.gitignore"), "/target\n");
+    git(&shop.0.at(LOWER), &["init", "-q"]);
+    shop.0.write(&format!("{LOWER}/rt/Cargo.toml"), &package("rt", ""));
+    shop.0.write(&format!("{LOWER}/rt/src/lib.rs"), "pub fn   rt( ) { }\n");
     shop.file(
         "a/Cargo.toml",
-        &package("a", "\n[dependencies]\nrt = { path = \"../../idl/rt\" }\n"),
+        &package(
+            "a",
+            &format!("\n[dependencies]\nrt = {{ path = \"../../../{LOWER}/rt\" }}\n"),
+        ),
     );
     let lock = fs::read_to_string(shop.0.at("ws/engine/Cargo.lock")).unwrap();
     let lock = lock.replacen("\"0.0.0\"\n", "\"0.0.0\"\ndependencies = [\n \"rt\",\n]\n", 1);
@@ -225,4 +233,24 @@ fn a_repository_is_judged_by_its_own_files_only() {
     shop.passes(2);
     shop.file("b/src/lib.rs", &LIB.replace("    1\n", "  1\n"));
     shop.fails(&["ERROR: test: cargo fmt"]);
+}
+
+#[test]
+fn what_it_depends_on_and_what_its_documents_name_are_part_of_the_test() {
+    let shop = Shop::new("test-whole");
+    shop.0
+        .lists(&[("engine", "needs = [\"services\"]\n"), ("services", "")]);
+    shop.file("README.md", "See [the services](../services/README.md).\n");
+    shop.passes(2);
+    shop.file("README.md", "See [the guide](GUIDE.md).\n");
+    shop.fails(&["ERROR: check-docs: engine/README.md:1: names GUIDE.md, which does not exist"]);
+    shop.0.lists(&[("engine", ""), ("services", "")]);
+    shop.file("README.md", "See the services.\n");
+    shop.file(
+        "a/tests/up.rs",
+        "#[test]\nfn up() {\n    include_str!(\"../../../services/a.txt\");\n}\n",
+    );
+    shop.0.write("ws/services/a.txt", "a\n");
+    git(&shop.0.at("ws/services"), &["init", "-q"]);
+    shop.fails(&["ERROR: check-deps: engine/a/tests/up.rs:3 "]);
 }

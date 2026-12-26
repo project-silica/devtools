@@ -1,10 +1,11 @@
 use crate::cargo::metadata;
+use crate::git::quiet;
 use crate::json::Json;
 use crate::workspace::{Repo, Workspace};
-use crate::{Done, Stop, check_unsafe, rules, stop};
+use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_unsafe, rules, stop};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
@@ -39,11 +40,16 @@ pub fn run(args: &[String]) -> Done {
     };
     let crates = Crates::new(dir, target, &all);
     let began = Instant::now();
-    let mut good = rules::run(std::slice::from_ref(&repo.name)).is_ok();
+    let name = std::slice::from_ref(&repo.name);
+    let mut good = kept(rules::run(name)) & kept(check_deps::run(name));
     if repo.upstream.is_none() {
+        good &= kept(check_docs::run(name));
         let bad = check_unsafe::unlisted(&workspace, repo)?;
         bad.iter().for_each(|b| println!("ERROR: test: {b}"));
         good &= bad.is_empty();
+    }
+    if published(repo, &crates.dir) {
+        good &= kept(check_protocols::run(&[]));
     }
     good &= crates.cargo("fmt", &["fmt", "--check"], None)?.is_some();
     let targets: &[&str] = if crates.hosted {
@@ -83,6 +89,19 @@ pub fn run(args: &[String]) -> Done {
         began.elapsed().as_secs()
     );
     Ok(())
+}
+
+fn kept(check: Done) -> bool {
+    if let Err(Stop::Because(why)) = &check {
+        println!("ERROR: test: {why}");
+    }
+    check.is_ok()
+}
+
+fn published(repo: &Repo, dir: &Path) -> bool {
+    let ours = dir.join(check_protocols::PROTOCOLS).is_dir();
+    let pinned = ["ls-tree", &repo.commit, "--", check_protocols::PROTOCOLS];
+    repo.name == check_protocols::REPO && (ours || quiet(dir, &pinned).is_some_and(|l| !l.is_empty()))
 }
 
 fn here(workspace: &Workspace) -> Result<&Repo, Stop> {

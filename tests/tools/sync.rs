@@ -349,3 +349,27 @@ fn a_branch_that_cannot_be_asked_about_is_no_missing_branch() {
     }
     shop.no_leftovers();
 }
+
+#[test]
+fn a_repository_by_name_comes_with_what_it_needs_and_nothing_else() {
+    let shop = Shop::new("sync-alone");
+    let listed = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let needs = listed.replace(
+        "publishes = [\"later-crate\"]",
+        "publishes = [\"later-crate\"]\nneeds = [\"alpha\"]",
+    );
+    assert_ne!(listed, needs);
+    shop.b.write("ws/workspace.toml", &needs);
+    shop.right(&["alpha"]);
+    assert_eq!(shop.head("alpha"), shop.alpha);
+    assert!(!shop.at(".dot").exists() && !shop.at("later").exists());
+    fs::remove_dir_all(shop.at("alpha")).unwrap();
+    shop.right(&["--branch", "topic", "later"]);
+    assert_eq!(
+        (shop.head("alpha"), shop.head("later")),
+        (shop.alpha.clone(), shop.later.clone())
+    );
+    assert!(!shop.at(".dot").exists());
+    shop.wrong(&["beta"], 2, "beta is no repository of the workspace");
+    shop.wrong(&["alpha", "--group", "core"], 2, "a repository or a group, not both");
+}

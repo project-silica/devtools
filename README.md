@@ -56,7 +56,7 @@ A guest passes when it ends the way it declares and says everything it declares 
 | `tests` | The names that must each say `TEST NAME PASS` once; or the line that announces how many did, with the hole `{tests}`. |
 | `lines` | Lines that must come, once each, or `{ line = "..", times = N }` with `N`, `"A.."`, `"A..B"` or `"..B"`. |
 | `order` | The same, and one after the other. |
-| `alarms` | Alarms that belong to this test, in the same form. |
+| `alarms` | Alarms that belong to this test, in the same form. One among `lines` is a mistake. |
 | `never` | Lines that must not come. A program of the image must be able to say them, or they prove nothing. |
 | `until` | The line at which the machine is cut off. What it says after it does not count, an alarm does. |
 | `ends` | `"in order"` (the usual), `"refused"` (the loader or kernel would not start), `"shut down"`, `"stopped"` (by the program) or `"still running"` (when its time is over). |
@@ -64,7 +64,7 @@ A guest passes when it ends the way it declares and says everything it declares 
 | `timeout`, `smp` | Seconds, 60, and processors, 2. |
 | `root` | Another root task than `init`. |
 | `files`, `drivers`, `services`, `packages` | More of each in the image: files and packages as `name = "path"`, drivers and services as lines of the image's lists. |
-| `image`, `profile`, `epoch`, `unattended` | Options of the image builder, the image `server` or `desktop`, the rollback epoch, and an image that does not end by itself. |
+| `image`, `profile`, `epoch`, `unattended` | Options of the image builder without their dashes, the image `server` or `desktop`, the rollback epoch, and an image that does not end by itself. |
 | `arch` | The machines, `["amd64"]` if not said. |
 | `alone` | Runs before the others with the machine to itself, because it measures time. |
 | `nightly` | Left out of a change's tests. |

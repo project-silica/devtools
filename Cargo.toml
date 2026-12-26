@@ -14,6 +14,9 @@ path = "src/lib.rs"
 name = "dev"
 path = "src/main.rs"
 
+[package.metadata.silica]
+targets = ["amd64-projectsilica-silica"]
+
 [lints.rust]
 unsafe_code = "forbid"
 

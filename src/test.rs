@@ -8,7 +8,7 @@ use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_target_pu
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -90,11 +90,21 @@ fn guests(workspace: &Workspace, args: &[String]) -> Done {
     }
     let runner = workspace.root.join(runner);
     let mut run = Command::new(&runner);
-    let why = run.args(args).env("SILICA_WS", &workspace.root).exec();
+    let why = become_it(run.args(args).env("SILICA_WS", &workspace.root));
     stop(format!(
         "{} does not start: {why} (the repository it is in must be cloned: dev sync)",
         runner.display()
     ))
+}
+
+#[cfg(unix)]
+fn become_it(run: &mut Command) -> io::Error {
+    std::os::unix::process::CommandExt::exec(run)
+}
+
+#[cfg(not(unix))]
+fn become_it(_: &mut Command) -> io::Error {
+    io::ErrorKind::Unsupported.into()
 }
 
 fn declarations(workspace: &Workspace, repo: &Repo) -> Result<bool, Stop> {

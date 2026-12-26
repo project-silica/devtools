@@ -1,37 +1,45 @@
 use crate::cargo::metadata;
-use crate::files::{entries, name, under, walk};
+use crate::files::{under, walk};
 use crate::git::{listed, quiet};
 use crate::json::Json;
 use crate::rules::theirs;
 use crate::sha256;
 use crate::workspace::{Repo, Workspace};
-use crate::{Done, Stop, stop};
+use crate::{Done, Stop, groups, stop};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::thread;
 
 const LAW: &str = "(not allowed: spec/SPEC.md section 4, Dependencies)";
+const USAGE: &str = "usage: dev check-deps [--group core|products|toolchain]...";
 
 struct Repos<'a> {
+    crates: Vec<String>,
     workspace: &'a Workspace,
     dirs: Vec<(&'a Repo, PathBuf)>,
-    tops: Vec<(String, BTreeSet<String>)>,
+    tops: Vec<(String, Option<BTreeSet<String>>)>,
 }
 
 pub fn run(args: &[String]) -> Done {
-    if let Some(arg) = args.first() {
-        println!("usage: dev check-deps");
-        return stop(format!("unknown argument: {arg}"));
-    }
+    let (_, groups) = groups(args, &[], USAGE)?;
     let workspace = Workspace::find()?;
+    let wanted = workspace.of(&groups);
     let real = |(r, d): (_, PathBuf)| Some((r, fs::canonicalize(d).ok()?));
     let dirs: Vec<(&Repo, PathBuf)> = workspace.cloned().filter_map(real).collect();
-    let mut tops: Vec<_> = dirs.iter().map(|(r, d)| (r.name.clone(), top(d))).collect();
-    if tops.iter().any(|(name, _)| name == "os") {
-        tops.push(("tools".into(), top(&workspace.root.join("tools"))));
+    let there = |r: &Repo| Some(top(&dirs.iter().find(|(d, _)| d.name == r.name)?.1));
+    let mut tops: Vec<_> = workspace
+        .manifest
+        .repos
+        .iter()
+        .map(|r| (r.name.clone(), there(r)))
+        .collect();
+    if dirs.iter().any(|(r, _)| r.name == "os") {
+        tops.push(("tools".into(), Some(top(&workspace.root.join("tools")))));
     }
+    let crates = allowed_crates(&workspace.root);
     let repos = Repos {
+        crates,
         workspace: &workspace,
         dirs,
         tops,
@@ -42,6 +50,7 @@ pub fn run(args: &[String]) -> Done {
         let looks: Vec<_> = repos
             .dirs
             .iter()
+            .filter(|(repo, _)| wanted.iter().any(|w| w.name == repo.name))
             .map(|(repo, dir)| s.spawn(move || repos.check(repo, dir)))
             .collect();
         let look = |l: thread::ScopedJoinHandle<Vec<String>>| {
@@ -55,7 +64,15 @@ pub fn run(args: &[String]) -> Done {
     if lines.iter().any(|l| l.starts_with("ERROR")) {
         return Err(Stop::Failed);
     }
-    println!("CHECK-DEPS: OK");
+    let judged: Vec<&str> = wanted
+        .iter()
+        .map(|r| r.name.as_str())
+        .filter(|n| repos.dirs.iter().any(|(r, _)| r.name == *n))
+        .collect();
+    if judged.is_empty() {
+        return stop("none of the repositories asked for is cloned");
+    }
+    println!("CHECK-DEPS: OK ({})", judged.join(" "));
     Ok(())
 }
 
@@ -70,7 +87,7 @@ fn top(dir: &Path) -> BTreeSet<String> {
     }
 }
 
-fn plain_url(url: &str) -> String {
+pub fn plain_url(url: &str) -> String {
     let url = url.strip_prefix("git+").unwrap_or(url).to_lowercase();
     let url = url.split(['?', '#']).next().unwrap_or("");
     let url = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -82,7 +99,17 @@ fn plain_url(url: &str) -> String {
         .to_string()
 }
 
-fn called<'a>(line: &'a str, repo: &str, top: &BTreeSet<String>) -> Option<&'a str> {
+fn allowed_crates(root: &Path) -> Vec<String> {
+    let text = fs::read_to_string(root.join("spec/SPEC.md")).unwrap_or_default();
+    let mut lines = text.lines().skip_while(|l| !l.contains("external crate allowlist"));
+    lines.next();
+    let rows = lines.take_while(|l| l.starts_with("  - "));
+    rows.flat_map(|l| l.split('`').skip(1).step_by(2))
+        .map(String::from)
+        .collect()
+}
+
+fn called<'a>(line: &'a str, repo: &str, top: Option<&BTreeSet<String>>) -> Option<&'a str> {
     let part = |b: u8| b.is_ascii_alphanumeric() || b"_.-".contains(&b);
     let bytes = line.as_bytes();
     for (at, _) in line.match_indices(repo) {
@@ -92,16 +119,49 @@ fn called<'a>(line: &'a str, repo: &str, top: &BTreeSet<String>) -> Option<&'a s
         }
         let end = from + 1 + bytes[from + 1..].iter().take_while(|b| part(**b)).count();
         let before = &line[..at];
-        let up = before.strip_suffix('/').is_some_and(|b| {
-            b.ends_with("..") || b.ends_with('}') || b.rsplit(|c: char| !part(c as u8)).next().is_some_and(is_root)
-        });
+        let up = before
+            .strip_suffix('/')
+            .map(|b| b.strip_suffix('"').unwrap_or(b))
+            .is_some_and(|b| {
+                b.ends_with("..") || b.ends_with('}') || b.rsplit(|c: char| !part(c as u8)).next().is_some_and(is_root)
+            });
         let starts = up || !before.ends_with(|c: char| c == '/' || c == '$' || c.is_ascii() && part(c as u8));
         let first = line[from + 1..end].trim_end_matches('.');
-        if starts && top.contains(first) && (repo != "tools" || up) {
+        let there = top.map_or(up && !first.is_empty(), |t| t.contains(first));
+        if starts && there && (repo != "tools" || up) {
             return Some(&line[at..from + 1 + first.len()]);
         }
     }
     None
+}
+
+fn linked<'a>(line: &'a str, file: &str) -> Option<(&'a str, &'a str)> {
+    const OURS: &str = "github.com/project-silica/";
+    if file.ends_with(".md") || file.ends_with("Cargo.toml") || file.starts_with(".github/") {
+        return None;
+    }
+    let at = line.find(OURS)?;
+    let name = &line[at + OURS.len()..];
+    let end = name
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
+        .unwrap_or(name.len());
+    let name = name[..end].trim_end_matches(".git").trim_end_matches('.');
+    let from = at + "github.com/".len();
+    (!name.is_empty()).then(|| (&line[from..at + OURS.len() + name.len()], name))
+}
+
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 fn is_root(name: &str) -> bool {
@@ -124,12 +184,14 @@ fn error(what: String) -> String {
 
 impl Repos<'_> {
     fn unlisted(&self) -> Vec<String> {
-        let mut found = entries(&self.workspace.root);
-        found.retain(|d| d.join(".git").exists());
-        let names = found.iter().map(|d| name(d));
-        let strays = names.filter(|n| self.workspace.manifest.repo(n).is_none());
+        let strays = self.workspace.unlisted().into_iter();
+        let strays = strays.map(|n| error(format!("{n} is a repository workspace.toml does not list")));
         strays
-            .map(|n| error(format!("{n} is a repository workspace.toml does not list")))
+            .chain(
+                self.workspace
+                    .bare()
+                    .map(|n| error(format!("{n} is there and is no repository"))),
+            )
             .collect()
     }
 
@@ -171,7 +233,7 @@ impl Repos<'_> {
                     said.push(error(format!("{}: cargo metadata failed", repo.name)));
                 } else {
                     let (name, file) = (&repo.name, under(&manifest, dir).display());
-                    said.push(format!("WARNING: check-deps: {name}: cannot read {file}, skipped"));
+                    said.push(error(format!("{name}: cargo cannot read {file}")));
                 }
                 continue;
             };
@@ -193,27 +255,82 @@ impl Repos<'_> {
         above
             .iter_mut()
             .filter(|(name, _)| name == "tools")
-            .for_each(|(_, top)| top.retain(|t| !own.contains(t)));
+            .for_each(|(_, top)| top.iter_mut().for_each(|t| t.retain(|t| !own.contains(t))));
         let mut said = Vec::new();
         for file in listed(dir, &repo.owned).unwrap_or_default() {
             if theirs(&file) || file.ends_with(".lock") {
                 continue;
             }
-            let Ok(text) = String::from_utf8(fs::read(dir.join(&file)).unwrap_or_default()) else {
+            let Ok(bytes) = fs::read(dir.join(&file)) else {
+                said.push(error(format!("cannot read {}/{file}", repo.name)));
                 continue;
             };
+            if bytes.iter().take(8000).any(|b| *b == 0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let place = format!("{}/{file}", repo.name);
+            if file.ends_with(".rs") || file.ends_with("Cargo.toml") {
+                said.extend(self.reaches(repo, dir, &file, &text));
+            }
             for (number, line) in (1..).zip(text.lines()) {
-                let what = above.iter().find_map(|(name, top)| called(line, name, top));
+                let what = above.iter().find_map(|(name, top)| called(line, name, top.as_ref()));
+                let what = what.or_else(|| linked(line, &file).filter(|(_, to)| !known(to)).map(|(all, _)| all));
                 said.extend(what.map(|what| {
-                    let place = format!("{}/{file}:{number}", repo.name);
                     error(format!(
-                        "{place} reaches {what}, which {} does not need {LAW}",
+                        "{place}:{number} reaches {what}, which {} does not need {LAW}",
                         repo.name
                     ))
                 }));
             }
         }
         said
+    }
+
+    fn reaches(&self, repo: &Repo, dir: &Path, file: &str, text: &str) -> Vec<String> {
+        let toml = file.ends_with(".toml");
+        let mut said = Vec::new();
+        let mut table = "";
+        for (number, line) in (1..).zip(text.lines()) {
+            if line.starts_with('[') {
+                table = line;
+            }
+            let starts: &[&str] = if toml {
+                let patches = table.starts_with("[patch") || table.starts_with("[replace");
+                if patches { &["path = \""] } else { &[] }
+            } else {
+                &["#[path = \"", "include!(\"", "include_str!(\"", "include_bytes!(\""]
+            };
+            for start in starts {
+                for (_, rest) in line.match_indices(start).map(|(at, s)| line.split_at(at + s.len())) {
+                    let path = rest.split('"').next().unwrap_or("");
+                    let to = plain(&dir.join(file).with_file_name("").join(path));
+                    if to.starts_with(dir) || !path.starts_with("..") {
+                        continue;
+                    }
+                    if toml && self.offers(repo, &to) {
+                        continue;
+                    }
+                    let place = format!("{}/{file}:{number}", repo.name);
+                    said.push(error(format!(
+                        "{place} takes {path}, which no repository it needs publishes {LAW}"
+                    )));
+                }
+            }
+        }
+        said
+    }
+
+    fn offers(&self, repo: &Repo, to: &Path) -> bool {
+        let Some((from, _)) = self.dirs.iter().find(|(_, d)| to.starts_with(d)) else {
+            let root = fs::canonicalize(&self.workspace.root).unwrap_or_default();
+            let name = under(to, &root).iter().next().unwrap_or_default().to_string_lossy();
+            return repo.needs.iter().any(|n| *n == name);
+        };
+        let text = fs::read_to_string(to.join("Cargo.toml")).unwrap_or_default();
+        let package = text.split("[package]").nth(1).unwrap_or("");
+        let name = package.lines().find_map(|l| value(l, "name")).unwrap_or("");
+        from.name == repo.name || repo.needs.contains(&from.name) && from.publishes.iter().any(|p| p == name)
     }
 
     fn judge(&self, repo: &Repo, dir: &Path, package: &str, dependency: &Json) -> Option<String> {
@@ -237,7 +354,21 @@ impl Repos<'_> {
                 }
             }
         } else {
-            self.of_url(dependency.text("source")?.strip_prefix("git+")?)?
+            let source = dependency.text("source")?;
+            let Some(url) = source.strip_prefix("git+") else {
+                let vetted = repo.upstream.is_some() || self.crates.iter().any(|c| c == name);
+                let law = "which spec/SPEC.md section 4 does not allow";
+                return (!vetted).then(|| format!("{from}/{package} depends on the external crate {name}, {law}"));
+            };
+            match self.of_url(url) {
+                Some(to) => to,
+                None if repo.upstream.is_some() => return None,
+                None => {
+                    return Some(format!(
+                        "{from}/{package} depends on {name} from {url}, which is no repository of the workspace {LAW}"
+                    ));
+                }
+            }
         };
         let offered = self.workspace.manifest.repo(&to);
         if !repo.needs.contains(&to) {
@@ -357,7 +488,7 @@ mod tests {
             ("${WS}/image/manifest.toml.", "image/manifest.toml"),
             ("join(\"image/tools/lib\")", "image/tools"),
         ] {
-            assert_eq!(called(line, "image", &image), Some(what), "{line}");
+            assert_eq!(called(line, "image", Some(&image)), Some(what), "{line}");
         }
         for line in [
             "std/image/tools",
@@ -367,10 +498,10 @@ mod tests {
             "src/image/tools",
             "https://x/image/tools",
         ] {
-            assert_eq!(called(line, "image", &image), None, "{line}");
+            assert_eq!(called(line, "image", Some(&image)), None, "{line}");
         }
         let tools = top(&["make.sh"]);
-        assert_eq!(called("../tools/make.sh", "tools", &tools), Some("tools/make.sh"));
-        assert_eq!(called("./tools/make.sh", "tools", &tools), None);
+        assert_eq!(called("../tools/make.sh", "tools", Some(&tools)), Some("tools/make.sh"));
+        assert_eq!(called("./tools/make.sh", "tools", Some(&tools)), None);
     }
 }

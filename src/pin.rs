@@ -1,5 +1,6 @@
 use crate::files::replace;
 use crate::git::{git, own, quiet};
+use crate::landed::hidden;
 use crate::workspace::{FILE, Repo, Workspace, last, with_pins};
 use crate::{Done, Stop, groups, stop};
 use std::fs;
@@ -7,6 +8,7 @@ use std::path::Path;
 
 const USAGE: &str = "usage: dev pin [--check] [--group core|products|toolchain]...";
 const MAIN: [&str; 3] = ["rev-parse", "--verify", "refs/heads/main"];
+const PUBLISHED: &str = "refs/remotes/origin/main";
 
 pub fn run(args: &[String]) -> Done {
     let (flags, groups) = groups(args, &["--check"], USAGE)?;
@@ -17,6 +19,10 @@ pub fn run(args: &[String]) -> Done {
     } else {
         check(&workspace, &repos)
     }
+}
+
+fn published(dir: &Path, main: &str) -> bool {
+    quiet(dir, &["merge-base", "--is-ancestor", main, PUBLISHED]).is_some()
 }
 
 pub fn short(pin: &str) -> &str {
@@ -36,6 +42,9 @@ fn changes(dir: &Path) -> Option<String> {
 }
 
 fn unclean(name: &str, dir: &Path) -> Option<String> {
+    if let Some(file) = hidden(dir).first() {
+        return Some(format!("{name}: {file} is hidden from git status"));
+    }
     match changes(dir) {
         None => Some(format!("cannot inspect {name}")),
         Some(changes) => (!changes.is_empty()).then(|| format!("{name} has modified or untracked files")),
@@ -105,12 +114,13 @@ fn pin(workspace: &Workspace, repos: &[&Repo]) -> Done {
         if !dir.join(".git").exists() {
             continue;
         }
-        let at: &[&str] = if repo.inside.is_some() {
-            &["rev-parse", "HEAD"]
-        } else {
-            &MAIN
-        };
-        match quiet(&dir, at) {
+        match quiet(&dir, &MAIN) {
+            Some(main) if main != repo.commit && !published(&dir, &main) => {
+                wrong.push(format!(
+                    "{name}'s main {} is not published (push it, or fetch origin)",
+                    short(&main)
+                ));
+            }
             Some(main) => pins.push((name.clone(), main)),
             None => wrong.push(format!("{name} has no main")),
         }

@@ -28,10 +28,7 @@ fn usual(repo: &str) -> (&'static str, String) {
                 "libsys = {{ git = \"{OURS}/engine\" }}\nidlc = {{ git = \"{OURS}/base.git\", branch = \"main\" }}"
             );
             let others = "helper = { path = \"crates/helper\" }\nserde = \"1\"";
-            (
-                "services",
-                format!("{ours}\n{others}\nelsewhere = {{ git = \"https://example.invalid/someone/image\" }}"),
-            )
+            ("services", format!("{ours}\n{others}"))
         }
         _ => ("drivers", format!("idlc = {{ git = \"{OURS}/base\" }}")),
     }
@@ -57,6 +54,10 @@ impl Shop {
             b.write(&format!("ws/{repo}/.gitignore"), "target\n");
             crate::bench::git(&b.at("ws").join(repo), &["init", "-q"]);
         }
+        b.write(
+            "ws/spec/SPEC.md",
+            "- **Vendored external crate allowlist (x):**\n  - *Host:* `serde`.\n",
+        );
         krate(&b, "ws/engine/engine-core", "engine-core", "");
         krate(
             &b,
@@ -90,7 +91,11 @@ impl Shop {
 
     fn right(&self, what: &str) {
         let ran = self.run();
-        assert_eq!((ran.code, ran.out.as_str()), (0, "CHECK-DEPS: OK\n"), "{what}");
+        assert_eq!(
+            (ran.code, ran.out.as_str()),
+            (0, "CHECK-DEPS: OK (spec base engine services drivers)\n"),
+            "{what}"
+        );
     }
 
     fn wrong(&self, what: &str, says: &[&str]) {
@@ -158,10 +163,9 @@ fn each_repository_uses_only_those_below_it() {
         &format!("idl2 = {{ package = \"idlc\", git = \"{OURS}/base\", branch = \"main\" }}"),
     );
     s.permits("drivers", &format!("libsys = {{ git = \"{OURS}/engine.git\" }}"));
-    s.permits(
-        "drivers",
-        "o = { git = \"https://example.invalid/silica/image\" }\nw = \"2\"",
-    );
+    let elsewhere = "o = { git = \"https://example.invalid/silica/image\" }";
+    s.forbids("drivers", elsewhere, "drivers depends on o from");
+    s.forbids("drivers", "w = \"2\"", "the external crate w");
 }
 
 #[test]
@@ -190,13 +194,14 @@ fn a_dependency_is_judged_by_its_package_and_kind_does_not_matter() {
         "image/tool",
     );
     for url in [
-        "https://github.com/project-silica/image.git",
-        "https://github.com/project-silica/image/",
+        "https://github.com/OURS/image.git",
+        "https://github.com/OURS/image/",
         "https://github.com/Project-Silica/IMAGE",
-        "ssh://git@github.com/project-silica/image",
-        "http://github.com/project-silica/image",
-        "https://www.github.com/project-silica/image",
+        "ssh://git@github.com/OURS/image",
+        "http://github.com/OURS/image",
+        "https://www.github.com/OURS/image",
     ] {
+        let url = url.replace("OURS", "project-silica");
         s.forbids("services", &format!("tool = {{ git = \"{url}\" }}"), "image/tool");
     }
 }
@@ -276,7 +281,10 @@ fn every_manifest_is_read_and_one_that_cannot_be_is_named() {
     krate(&s.0, "ws/base/vendor/x", "x", &engine);
     krate(&s.0, "ws/base/target/x", "x", &engine);
     s.right("what is vendored or built is not ours");
-    s.with("engine", "[workspace]\nmembers = [\"libsys\", \"engine-core\"]");
+    s.with(
+        "engine",
+        "[workspace]\nmembers = [\"libsys\", \"engine-core\", \"accel\", \"boot\"]",
+    );
     let libsys = fs::read_to_string(s.0.at("ws/engine/libsys/Cargo.toml")).unwrap();
     krate(
         &s.0,
@@ -288,14 +296,9 @@ fn every_manifest_is_read_and_one_that_cannot_be_is_named() {
     fs::write(s.0.at("ws/engine/libsys/Cargo.toml"), libsys).unwrap();
     s.with("engine", "");
     s.0.write("ws/services/templates/app/Cargo.toml", "name = {{name}}\n");
-    let ran = s.run();
-    assert!(
-        ran.code == 0
-            && ran
-                .out
-                .contains("WARNING: check-deps: services: cannot read templates/app/Cargo.toml"),
-        "{}",
-        ran.out
+    s.wrong(
+        "a manifest cargo cannot read",
+        &["cargo cannot read templates/app/Cargo.toml"],
     );
     fs::remove_dir_all(s.0.at("ws/services/templates")).unwrap();
     s.0.write("ws/drivers/Cargo.toml", "this is not toml [\n");

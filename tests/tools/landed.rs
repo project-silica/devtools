@@ -117,3 +117,23 @@ fn open_pull_requests_are_named_and_a_failed_question_hides_no_other() {
         "UNLANDED: os: open pull request #42 (open-branch): A pending change",
     );
 }
+
+#[test]
+fn work_put_away_hidden_or_kept_in_a_repository_nobody_lists_is_named() {
+    let b = workshop("landed-forgotten");
+    let idl = b.at("ws/idl");
+    b.write("ws/idl/f", "later");
+    git(&idl, &["stash", "-q"]);
+    only(&b.run(&["landed"]), "UNLANDED: idl: stash of ");
+    git(&idl, &["stash", "drop", "-q"]);
+    git(&idl, &["update-index", "--assume-unchanged", "f"]);
+    only(&b.run(&["landed"]), "UNLANDED: idl: f is hidden from git status");
+    git(&idl, &["update-index", "--no-assume-unchanged", "f"]);
+    all_landed(&b.run(&["landed"]));
+    b.write("ws/.git/info/exclude", "stray\n");
+    git(&b.dir, &["init", "-q", "ws/stray"]);
+    only(
+        &b.run(&["landed"]),
+        "UNLANDED: stray: is a repository workspace.toml does not list",
+    );
+}

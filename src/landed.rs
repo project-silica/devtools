@@ -9,7 +9,7 @@ pub fn run(args: &[String]) -> Done {
     let remote = match args {
         [] => false,
         [one] if one == "--remote" => true,
-        _ => return stop("usage: landed.sh [--remote]"),
+        _ => return stop("usage: dev landed [--remote]"),
     };
     let workspace = Workspace::find()?;
     let mut places = vec![("workshop", workspace.root.clone())];
@@ -30,12 +30,17 @@ pub fn run(args: &[String]) -> Done {
             })
             .collect()
     });
+    let unlisted = workspace.unlisted();
     let mut landed = true;
     for (repo, all) in &found {
         for one in all {
             println!("UNLANDED: {repo}: {one}");
             landed = false;
         }
+    }
+    for name in unlisted {
+        println!("UNLANDED: {name}: is a repository workspace.toml does not list");
+        landed = false;
     }
     if !landed {
         return Err(Stop::Failed);
@@ -126,6 +131,15 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
         }
         Some(_) => {}
     }
+    for kept in git(dir, &["stash", "list", "--format=%cs %gs"])
+        .unwrap_or_default()
+        .lines()
+    {
+        found.push(format!("stash of {}", kept.chars().take(72).collect::<String>()));
+    }
+    for file in hidden(dir) {
+        found.push(format!("{file} is hidden from git status"));
+    }
     if remote {
         match pull_requests(dir) {
             None => found.push("cannot list open pull requests".into()),
@@ -133,6 +147,15 @@ fn look(dir: &Path, remote: bool) -> Vec<String> {
         }
     }
     found
+}
+
+pub fn hidden(dir: &Path) -> Vec<String> {
+    let listed = git(dir, &["ls-files", "-v"]).unwrap_or_default();
+    let files = listed.lines().filter_map(|l| l.split_once(' '));
+    let hidden = files.filter(|(tag, file)| {
+        tag.starts_with(|c: char| c.is_ascii_lowercase()) || *tag == "S" && fs::symlink_metadata(dir.join(file)).is_ok()
+    });
+    hidden.map(|(_, file)| file.to_string()).collect()
 }
 
 fn pull_requests(dir: &Path) -> Option<Vec<String>> {

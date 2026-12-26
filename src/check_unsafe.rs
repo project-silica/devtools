@@ -1,23 +1,25 @@
 use crate::git::listed;
-use crate::rules::theirs;
+use crate::rules::{theirs, without_strings};
 use crate::workspace::Workspace;
-use crate::{Done, Stop, stop};
+use crate::{Done, Stop, groups};
 use std::fs;
 
 const TABLE: &str = "spec/UNSAFE_MODULES.md";
+const USAGE: &str = "usage: dev check-unsafe [--group core|products|toolchain]...";
 
 pub fn run(args: &[String]) -> Done {
-    if let Some(arg) = args.first() {
-        return stop(format!("unknown argument: {arg} (usage: dev check-unsafe)"));
-    }
+    let (_, groups) = groups(args, &[], USAGE)?;
     let workspace = Workspace::find()?;
     let table = fs::read_to_string(workspace.root.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
     let mut bad = Vec::new();
-    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
+    for (repo, dir) in workspace.judged(&groups)? {
+        if repo.upstream.is_some() {
+            continue;
+        }
         let allowed = allowed(&table, &repo.name);
         for file in listed(&dir, &[])?.iter().filter(|f| f.ends_with(".rs") && !theirs(f)) {
             let text = fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
-            let used = String::from_utf8_lossy(&text).lines().any(is_unsafe);
+            let used = is_unsafe(&String::from_utf8_lossy(&text));
             if used && !allowed.iter().any(|a| file.starts_with(a)) {
                 bad.push(format!("{}/{file}", repo.name));
             }
@@ -40,11 +42,19 @@ fn allowed<'a>(table: &'a str, repo: &str) -> Vec<&'a str> {
     rows.flat_map(|paths| paths.split('`').skip(1).step_by(2)).collect()
 }
 
-fn is_unsafe(line: &str) -> bool {
-    let code = line.split('/').next().unwrap_or("");
+fn is_unsafe(text: &str) -> bool {
+    let code = without_strings(text);
     code.match_indices("unsafe").any(|(at, word)| {
-        let rest = &code[at + word.len()..];
-        rest.trim_start_matches(' ').starts_with('{') || rest.starts_with(" impl")
+        let part = |c: char| c == '_' || c.is_alphanumeric();
+        let (before, after) = (&code[..at], &code[at + word.len()..]);
+        if before.ends_with(part) || after.starts_with(part) {
+            return false;
+        }
+        let next = after.trim_start();
+        let next = next
+            .strip_prefix("extern")
+            .map_or(next, |n| n.trim_start().trim_start_matches('"').trim_start());
+        !next.strip_prefix("fn").is_some_and(|n| !n.starts_with(part))
     })
 }
 
@@ -54,11 +64,26 @@ mod tests {
 
     #[test]
     fn a_block_or_an_impl_is_unsafe_and_a_signature_is_not() {
-        for line in ["@ { a() }", "let b = @{c};", "@ impl Send for D {}"] {
-            assert!(is_unsafe(&line.replace('@', "unsafe")), "{line}");
+        for code in [
+            "@ { a() }",
+            "let b = @{c};",
+            "a / @ { b }",
+            "p(\"//\"); @\n{ b }",
+            "p('\"'); @ { b }",
+            "@ impl Send for D {}",
+            "@ extern \"C\" { }",
+            "#[@(no_mangle)]",
+        ] {
+            assert!(is_unsafe(&code.replace('@', "unsafe")), "{code}");
         }
-        for line in ["unsafe fn a() {}", "a / unsafe { b }", "forbid(unsafe_code)"] {
-            assert!(!is_unsafe(line), "{line}");
+        for code in [
+            "unsafe fn a() {}",
+            "type A = unsafe extern \"C\" fn();",
+            "\"unsafe { }\"",
+            "r#\"unsafe { \" }\"#",
+            "forbid(unsafe_code)",
+        ] {
+            assert!(!is_unsafe(code), "{code}");
         }
     }
 

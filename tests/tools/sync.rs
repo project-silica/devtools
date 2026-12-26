@@ -292,3 +292,60 @@ fn an_argument_it_does_not_know_is_refused() {
     }
     assert!(!shop.at("alpha").exists());
 }
+
+#[test]
+fn a_clone_of_another_repository_is_refused_and_one_off_its_pin_is_named() {
+    let shop = Shop::synced("sync-origin");
+    let alpha = shop.at("alpha");
+    commit_file(&alpha);
+    let ran = shop.b.run(&["sync"]);
+    assert!(ran.code == 0 && ran.out.contains("sync: alpha is at "), "{}", ran.out);
+    git(&alpha, &["remote", "set-url", "origin", &shop.url("later")]);
+    shop.wrong(&[], 1, "alpha comes from ");
+}
+
+fn commit_file(dir: &Path) {
+    fs::write(dir.join("moved"), "m\n").unwrap();
+    commit(dir, "moved");
+}
+
+#[test]
+fn a_named_branch_is_taken_where_a_repository_has_it_and_the_pin_where_not() {
+    let shop = Shop::new("sync-branch");
+    let remote = shop.b.at("remotes/alpha");
+    git(&remote, &["checkout", "-qb", "topic"]);
+    shop.b.write("remotes/alpha/topic.txt", "topic\n");
+    let topic = commit(&remote, "topic");
+    git(&remote, &["tag", "only-a-tag"]);
+    let ran = shop.right(&["--branch", "topic"]);
+    let says = format!("sync: cloned alpha at {} from its branch topic\n", &topic[..12]);
+    assert!(ran.out.contains(&says), "{}", ran.out);
+    assert_eq!((shop.head("alpha"), shop.head(".dot")), (topic, shop.dot.clone()));
+    assert_eq!(git(&shop.at("alpha"), &["branch", "--show-current"]), "topic");
+    for none in ["main", "opic", "only-a-tag", ""] {
+        fs::remove_dir_all(shop.at("alpha")).unwrap();
+        shop.right(&["--branch", none]);
+        assert_eq!(shop.head("alpha"), shop.alpha, "{none:?}");
+    }
+    shop.right(&["--branch", "topic"]);
+    assert_eq!(shop.head("alpha"), shop.alpha);
+}
+
+#[test]
+fn a_branch_that_cannot_be_asked_about_is_no_missing_branch() {
+    let shop = Shop::new("sync-branch-unasked");
+    let refs = shop.b.at("remotes/alpha/.git/HEAD");
+    let kept = fs::read(&refs).unwrap();
+    fs::remove_file(&refs).unwrap();
+    shop.wrong(&["--branch", "topic"], 1, "cannot ask alpha for its branch topic");
+    assert!(!shop.at("alpha").exists());
+    fs::write(&refs, kept).unwrap();
+    for wrong in [
+        &["--branch"][..],
+        &["--branch", "a", "--branch", "b"],
+        &["--branch", "-x"],
+    ] {
+        shop.wrong(wrong, 2, "usage: dev sync");
+    }
+    shop.no_leftovers();
+}

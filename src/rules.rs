@@ -1,6 +1,6 @@
 use crate::git::listed;
 use crate::workspace::Workspace;
-use crate::{Done, Stop, stop};
+use crate::{Done, Stop, groups, stop};
 use std::ops::Range;
 use std::path::Path;
 
@@ -10,27 +10,61 @@ enum Kind {
     C,
     Shell,
     Toml,
+    Cmake,
     Yaml,
     Lines,
     Markup,
 }
 
-fn kind(path: &str, text: &str) -> Option<Kind> {
+const DATA: [&str; 9] = [
+    "acceptable",
+    "bin",
+    "diff",
+    "elf",
+    "invalid",
+    "json",
+    "lock",
+    "patch",
+    "valid",
+];
+const UNREAD: [&str; 4] = ["Makefile", "GNUmakefile", "Dockerfile", "Containerfile"];
+
+enum Reads {
+    As(Kind),
+    Data,
+    Unknown,
+}
+
+fn kind(path: &str, text: &str) -> Reads {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
-    match extension {
-        "rs" | "idl" => Some(Kind::Rust),
-        "gitignore" | "gitattributes" | "pins" | "tsv" | "txt" | "pem" => Some(Kind::Lines),
-        "svg" | "html" | "md" => Some(Kind::Markup),
-        "c" | "h" | "cc" | "cpp" | "hpp" | "S" | "ld" => Some(Kind::C),
-        "sh" | "bash" | "awk" => Some(Kind::Shell),
-        "toml" => Some(Kind::Toml),
-        "yml" | "yaml" => Some(Kind::Yaml),
-        _ => {
-            let first = text.lines().next().unwrap_or("");
-            (first.starts_with("#!") && first.ends_with("sh")).then_some(Kind::Shell)
-        }
+    let name = name.strip_suffix(".in").unwrap_or(name);
+    if name == "CMakeLists.txt" {
+        return Reads::As(Kind::Cmake);
     }
+    let Some((_, extension)) = name.rsplit_once('.') else {
+        let first = text.lines().next().unwrap_or("");
+        return match first.strip_prefix("#!") {
+            Some(run) if run.split([' ', '/']).any(|w| ["sh", "bash", "dash"].contains(&w)) => Reads::As(Kind::Shell),
+            Some(_) => Reads::Unknown,
+            None if UNREAD.contains(&name) => Reads::Unknown,
+            None => Reads::Data,
+        };
+    };
+    if extension == "s" {
+        return Reads::Unknown;
+    }
+    Reads::As(match extension.to_ascii_lowercase().as_str() {
+        "rs" | "idl" => Kind::Rust,
+        "gitignore" | "gitattributes" | "gitmodules" | "pins" | "tsv" | "txt" | "pem" | "flags" | "ini" => Kind::Lines,
+        "svg" | "html" | "md" | "xml" => Kind::Markup,
+        "c" | "h" | "cc" | "cpp" | "hpp" | "s" | "ld" => Kind::C,
+        "sh" | "bash" | "awk" => Kind::Shell,
+        "toml" => Kind::Toml,
+        "cmake" => Kind::Cmake,
+        "yml" | "yaml" => Kind::Yaml,
+        data if DATA.contains(&data) => return Reads::Data,
+        _ => return Reads::Unknown,
+    })
 }
 
 fn line_end(b: &[u8], from: usize) -> usize {
@@ -100,21 +134,25 @@ fn attribute(b: &[u8], i: usize) -> usize {
         return i + 1;
     }
     at = blank(at + 1);
-    if !b[at..].starts_with(b"doc") {
-        return i + 1;
-    }
-    at = blank(at + 3);
-    if b.get(at) != Some(&b'=') {
-        return i + 1;
-    }
-    while at < b.len() && b[at] != b']' {
+    let conditional = b[at..].starts_with(b"cfg_attr");
+    let (mut depth, mut documents) = (1, false);
+    while at < b.len() && depth > 0 {
+        if b[at..].starts_with(b"doc") && !is_word(b[at - 1]) && b.get(blank(at + 3)) == Some(&b'=') {
+            documents = true;
+        }
+        if !documents && !conditional {
+            return i + 1;
+        }
         at = match b[at] {
             b'"' => quoted(b, at),
             b'r' => raw_string(b, at).unwrap_or(at + 1),
-            _ => at + 1,
+            c => {
+                depth += i32::from(c == b'[') - i32::from(c == b']');
+                at + 1
+            }
         };
     }
-    (at + 1).min(b.len())
+    if documents { at.min(b.len()) } else { i + 1 }
 }
 
 fn slashes(text: &str, rust: bool) -> Vec<Range<usize>> {
@@ -169,6 +207,28 @@ fn slashes(text: &str, rust: bool) -> Vec<Range<usize>> {
         }
     }
     found
+}
+
+pub fn without_strings(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut i) = (String::with_capacity(text.len()), 0);
+    while i < b.len() {
+        let end = match b[i] {
+            b'"' => Some(quoted(b, i)),
+            b'\'' => char_literal(text, i),
+            b'r' | b'b' | b'c' => raw_string(b, i),
+            _ => None,
+        };
+        if let Some(end) = end {
+            out.push_str("\"\"");
+            i = end;
+        } else {
+            let c = text[i..].chars().next().unwrap_or(' ');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
 
 struct Shell<'a> {
@@ -359,7 +419,7 @@ fn shell(text: &str) -> Vec<Range<usize>> {
     shell.found
 }
 
-fn toml(text: &str) -> Vec<Range<usize>> {
+fn toml(text: &str, single: bool) -> Vec<Range<usize>> {
     let b = text.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
@@ -376,7 +436,7 @@ fn toml(text: &str) -> Vec<Range<usize>> {
                 end
             }
             b'"' => triple("\"\"\"").unwrap_or_else(|| quoted(b, i)),
-            b'\'' => triple("'''").unwrap_or_else(|| {
+            b'\'' if single => triple("'''").unwrap_or_else(|| {
                 b[i + 1..]
                     .iter()
                     .position(|c| *c == b'\'')
@@ -466,7 +526,8 @@ fn comments(kind: Kind, text: &str) -> Vec<Range<usize>> {
         Kind::Rust => slashes(text, true),
         Kind::C => slashes(text, false),
         Kind::Shell => shell(text),
-        Kind::Toml => toml(text),
+        Kind::Toml => toml(text, true),
+        Kind::Cmake => toml(text, false),
         Kind::Yaml => yaml(text),
         Kind::Lines => lines(text),
         Kind::Markup => markup(text),
@@ -560,13 +621,27 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
         }
         let path = root.join(&name);
         let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
-        let Ok(text) = String::from_utf8(bytes) else {
+        if bytes.iter().take(8000).any(|b| *b == 0) {
             continue;
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) if matches!(kind(&name, ""), Reads::Data) => continue,
+            Err(_) => {
+                said.push(format!("{name}: is not UTF-8, so no rule can read it"));
+                continue;
+            }
         };
         let found = match (rule, kind(&name, &text)) {
             (Rule::Interpreters, _) => mentions(&text),
-            (_, Some(kind)) => comments(kind, &text),
-            (_, None) => continue,
+            (_, Reads::As(kind)) => comments(kind, &text),
+            (_, Reads::Data) => continue,
+            (_, Reads::Unknown) => {
+                said.push(format!(
+                    "{name}: a kind of file the rules cannot read (teach src/rules.rs)"
+                ));
+                continue;
+            }
         };
         if found.is_empty() {
             continue;
@@ -580,17 +655,35 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
     Ok(said)
 }
 
-const USAGE: &str = "usage: dev rules [--strip] [repository]...";
+impl Rule {
+    fn name(self) -> &'static str {
+        match self {
+            Rule::Comments => "comments",
+            Rule::Interpreters => "interpreters",
+            Rule::Strip => "strip",
+        }
+    }
+}
+
+const USAGE: &str = "usage: dev rules [--strip] [--group core|products|toolchain | repository]...";
 
 pub fn run(args: &[String]) -> Done {
     let stripping = args.first().is_some_and(|a| a == "--strip");
     let named = &args[usize::from(stripping)..];
     let workspace = Workspace::find()?;
+    let by_group = named.first().is_none_or(|a| a == "--group");
+    let mut named = named.to_vec();
+    if by_group {
+        let (_, groups) = groups(&named, &[], USAGE)?;
+        let cloned = workspace.judged(&groups)?;
+        named = cloned.iter().map(|(r, _)| r.name.clone()).collect();
+        named.extend(workspace.root.join(".git").exists().then(|| "workshop".into()));
+    }
     let known = |n: &String| n == "workshop" || workspace.manifest.repo(n).is_some();
     if let Some(other) = named.iter().find(|n| !known(n)) {
         return stop(format!("{other} is no repository of the workspace ({USAGE})"));
     }
-    let wanted = |name: &str| named.is_empty() || named.iter().any(|n| n == name);
+    let wanted = |name: &str| named.iter().any(|n| n == name);
     let mut clean = true;
     let mut places = Vec::new();
     if wanted("workshop") && workspace.root.join(".git").exists() {
@@ -610,7 +703,7 @@ pub fn run(args: &[String]) -> Done {
     for (name, dir, only, except) in &places {
         for rule in rules {
             for line in check(*rule, dir, only, except)? {
-                println!("ERROR: rules: {name}/{line}");
+                println!("ERROR: rules: {}: {name}/{line}", rule.name());
                 clean = false;
             }
         }

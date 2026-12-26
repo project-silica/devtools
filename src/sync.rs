@@ -1,4 +1,5 @@
 use crate::cargo::metadata;
+use crate::check_deps::plain_url;
 use crate::files::{Scratch, entries, put, replace};
 use crate::git::{git, quiet};
 use crate::pin::{faults, short};
@@ -7,17 +8,27 @@ use crate::{Done, Stop, groups};
 use std::fs;
 use std::path::Path;
 
-const USAGE: &str = "usage: dev sync [--update] [--group core|products|toolchain]...";
+const USAGE: &str = "usage: dev sync [--update] [--branch NAME] [--group core|products|toolchain]...";
 const ANY_REMOTE: [&str; 2] = ["-c", "protocol.allow=always"];
 const NOTHING_BEHIND: [&str; 4] = ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"];
 
+fn branch(args: &[String]) -> Result<(Option<&str>, Vec<String>), String> {
+    let Some(at) = args.iter().position(|a| a == "--branch") else {
+        return Ok((None, args.to_vec()));
+    };
+    let name = args.get(at + 1).filter(|n| !n.starts_with('-')).ok_or(USAGE)?;
+    let rest = [&args[..at], &args[at + 2..]].concat();
+    Ok((Some(name.as_str()).filter(|n| !["", "main"].contains(n)), rest))
+}
+
 pub fn run(args: &[String]) -> Done {
-    let (flags, groups) = groups(args, &["--update"], USAGE)?;
+    let (branch, rest) = branch(args)?;
+    let (flags, groups) = groups(&rest, &["--update"], USAGE)?;
     let workspace = Workspace::find()?;
     let out = workspace.out()?;
     let mut good = true;
     for repo in workspace.of(&groups) {
-        if let Err(why) = clone(&workspace, &out, repo, !flags.is_empty()) {
+        if let Err(why) = clone(&workspace, &out, repo, branch, !flags.is_empty()) {
             println!("ERROR: sync: {why}");
             good = false;
         }
@@ -34,7 +45,28 @@ pub fn run(args: &[String]) -> Done {
     Ok(())
 }
 
-fn clone(workspace: &Workspace, out: &Out, repo: &Repo, update: bool) -> Result<(), String> {
+struct Wanted<'a> {
+    commit: String,
+    branch: Option<&'a str>,
+}
+
+fn wanted<'a>(workspace: &Workspace, repo: &Repo, branch: Option<&'a str>) -> Result<Wanted<'a>, String> {
+    if let Some(name) = branch {
+        let head = format!("refs/heads/{name}");
+        let ask = [&ANY_REMOTE[..], &["ls-remote", &repo.url, &head]].concat();
+        let said = git(&workspace.root, &ask);
+        let said = said.ok_or_else(|| format!("cannot ask {} for its branch {name}", repo.name))?;
+        let mut lines = said.lines().filter_map(|l| l.split_once('\t'));
+        if let Some((commit, _)) = lines.find(|(_, r)| *r == head) {
+            let commit = commit.to_string();
+            return Ok(Wanted { commit, branch });
+        }
+    }
+    let commit = repo.commit.clone();
+    Ok(Wanted { commit, branch: None })
+}
+
+fn clone(workspace: &Workspace, out: &Out, repo: &Repo, branch: Option<&str>, update: bool) -> Result<(), String> {
     let (name, url, pin) = (&repo.name, &repo.url, &repo.commit);
     let dir = workspace.dir(repo);
     if dir.join(".git").exists() {
@@ -44,22 +76,32 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, update: bool) -> Result<
         if quiet(&dir, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_none() {
             return Err(format!("{name} lacks pinned commit {pin}"));
         }
+        let origin = quiet(&dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+        if plain_url(&origin) != plain_url(url) {
+            return Err(format!("{name} comes from {origin:?}, not {url}"));
+        }
+        let head = quiet(&dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+        if head != *pin {
+            println!(
+                "sync: {name} is at {}, not its pin {} (left as it is)",
+                short(&head),
+                short(pin)
+            );
+        }
         return Ok(());
-    }
-    if repo.inside.is_some() {
-        return Err(format!("{name} comes with the repository it is inside"));
     }
     let taken = fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir());
     if taken || !entries(&dir).is_empty() {
         let dir = dir.display();
         return Err(format!("{dir} exists and is not a clone of {name}; move it away"));
     }
+    let want = wanted(workspace, repo, branch)?;
     let stage = Scratch::new(&out.dir.join("runs"), &format!("checkout-{name}"))?;
-    let cannot = || format!("cannot clone {name} from {url} at {pin}");
+    let cannot = || format!("cannot clone {name} from {url} at {}", want.commit);
     if repo.upstream.is_some() {
-        shallow(repo, &stage.0).ok_or_else(cannot)?;
+        shallow(repo, &want, &stage.0).ok_or_else(cannot)?;
     } else {
-        whole(repo, &stage.0).ok_or_else(cannot)?;
+        whole(repo, &want, &stage.0).ok_or_else(cannot)?;
     }
     if !repo.modules.is_empty() {
         let update = ["submodule", "update", "-q", "--init", "--checkout", "--depth=1", "--"];
@@ -71,27 +113,32 @@ fn clone(workspace: &Workspace, out: &Out, repo: &Repo, update: bool) -> Result<
         return Err(cannot());
     }
     if repo.upstream.is_some()
+        && want.branch.is_none()
         && let Some(wrong) = faults(workspace, repo).into_iter().next()
     {
         return Err(wrong);
     }
-    println!("sync: cloned {name} at {}", short(pin));
+    let from = want.branch.map_or(String::new(), |b| format!(" from its branch {b}"));
+    println!("sync: cloned {name} at {}{from}", short(&want.commit));
     Ok(())
 }
 
-fn whole(repo: &Repo, stage: &Path) -> Option<()> {
+fn whole(repo: &Repo, want: &Wanted, stage: &Path) -> Option<()> {
     let clone = ["clone", "--quiet", "--no-checkout", &repo.url, "."];
     quiet(stage, &[&ANY_REMOTE[..], &clone].concat())?;
-    quiet(stage, &["checkout", "--quiet", "-B", "main", &repo.commit])?;
+    quiet(
+        stage,
+        &["checkout", "--quiet", "-B", want.branch.unwrap_or("main"), &want.commit],
+    )?;
     Some(())
 }
 
-fn shallow(repo: &Repo, stage: &Path) -> Option<()> {
+fn shallow(repo: &Repo, want: &Wanted, stage: &Path) -> Option<()> {
     let steps: [&[&str]; 4] = [
         &["init", "-q", "-b", "main"],
         &["remote", "add", "origin", &repo.url],
-        &["fetch", "-q", "--no-tags", "--depth=1", "origin", &repo.commit],
-        &["checkout", "-q", "-B", "main", &repo.commit],
+        &["fetch", "-q", "--no-tags", "--depth=1", "origin", &want.commit],
+        &["checkout", "-q", "-B", want.branch.unwrap_or("main"), &want.commit],
     ];
     for step in steps {
         git(stage, &[&NOTHING_BEHIND[..], &ANY_REMOTE, step].concat())?;

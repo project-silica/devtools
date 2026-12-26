@@ -7,3 +7,4 @@ mod pin;
 mod relations;
 mod source_pins;
 mod sync;
+mod test;

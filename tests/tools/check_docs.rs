@@ -1,4 +1,4 @@
-use crate::bench::Bench;
+use crate::bench::{Bench, git};
 use std::fs;
 use std::process::Command;
 
@@ -103,4 +103,29 @@ fn a_document_that_is_named_exists() {
 #[test]
 fn an_argument_is_refused() {
     assert_eq!(documented("docs-refuses").run(&["check-docs", "bogus"]).code, 2);
+}
+
+#[test]
+fn a_tool_that_a_guide_names_is_the_workshops_or_its_own() {
+    let b = documented("docs-tools");
+    b.write("ws/tools/shared.sh", "\n");
+    b.write("ws/engine/tools/own.sh", "\n");
+    let guide = |named: &str| b.write("ws/engine/README.md", &format!("Run `./tools/{named}`.\n"));
+    guide("own.sh");
+    b.write("ws/engine/engine/arch/hal.rs", "\n");
+    for args in [&["init", "-q"][..], &["add", "."]] {
+        git(&b.at("ws/engine"), args);
+    }
+    right(&b);
+    guide("shared.sh");
+    right(&b);
+    guide("gone.sh");
+    one_error(&b, "engine/README.md:1: names tools/gone.sh, which does not exist");
+    guide("own.sh");
+    let list = b.at("ws/spec/UNSAFE_MODULES.md");
+    let good = fs::read_to_string(&list).unwrap();
+    fs::write(&list, format!("{good}| engine | `gone/`\n")).unwrap();
+    one_error(&b, "expected 3 table columns");
+    fs::write(&list, format!("{good}| engine | `gone/` | why |\n")).unwrap();
+    one_error(&b, "engine has no gone/");
 }

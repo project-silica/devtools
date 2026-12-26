@@ -66,11 +66,19 @@ impl Bench {
         self.feed(args, None)
     }
 
+    pub fn run_in(&self, dir: &str, args: &[&str]) -> Ran {
+        self.call(dir, args, None)
+    }
+
     pub fn feed(&self, args: &[&str], input: Option<&str>) -> Ran {
+        self.call("", args, input)
+    }
+
+    fn call(&self, dir: &str, args: &[&str], input: Option<&str>) -> Ran {
         let input = input.map_or_else(Stdio::null, |f| fs::File::open(self.at(f)).unwrap().into());
         let out = Command::new(env!("CARGO_BIN_EXE_dev"))
             .args(args)
-            .current_dir(&self.dir)
+            .current_dir(self.at(dir))
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", &self.dir)

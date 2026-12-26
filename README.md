@@ -10,6 +10,7 @@ The tools every Silica repository shares. Standard library only, and it depends 
 | `dev pin [--check] [--group G]` | Pins each clone at its `main`, or names every clone that is not its pin. |
 | `dev landed [--remote]` | Names every branch, worktree and change that is not on `main`. |
 | `dev rules [--strip] [repository]` | No comments and no other interpreter. In a fork, only in our files. |
+| `dev test [repository]` | Formats, lints and tests the repository you are in, by itself: no guest, no image. |
 | `dev check-deps` | Each repository uses only the published crates of those it needs, and reaches into no other. |
 | `dev check-unsafe` | `unsafe` only where `spec/UNSAFE_MODULES.md` allows it. |
 | `dev check-docs` | Every document that is named exists, and code shown in one is the code. |
@@ -17,10 +18,17 @@ The tools every Silica repository shares. Standard library only, and it depends 
 
 Groups are `core` (the default), `products` and `toolchain`.
 
+A crate that has faster code for a newer processor asks for a second run of its tests there:
+
+```toml
+[package.metadata.silica]
+test-also-for = "x86-64-v3"
+```
+
 ## Test
 
 ```sh
-cargo test --locked --offline
+dev test
 ```
 
 License: MIT OR Apache-2.0.

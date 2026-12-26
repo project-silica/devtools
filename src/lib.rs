@@ -10,6 +10,7 @@ pub mod pin;
 pub mod rules;
 pub mod sha256;
 pub mod sync;
+pub mod test;
 pub mod workspace;
 
 use std::process::ExitCode;
@@ -42,6 +43,7 @@ pub fn run(name: &str, args: &[String]) -> Option<Done> {
         "pin" => pin::run(args),
         "rules" => rules::run(args),
         "sync" => sync::run(args),
+        "test" => test::run(args),
         _ => return None,
     })
 }

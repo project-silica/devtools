@@ -415,3 +415,48 @@ fn one_repository_is_judged_without_the_others() {
         );
     }
 }
+
+#[test]
+fn a_crate_that_waits_for_the_owner_is_open_and_any_other_is_an_error() {
+    let s = Shop::new("deps-open");
+    let item = |repo: &str, owner: bool, crates: &str| {
+        let summary = "summary = \"[repo] = x\"\n";
+        s.0.write(
+            "ws/spec/OPEN_WORK.toml",
+            &format!(
+                "[[item]]\nid = \"other\"\nrepo = \"drivers\"\nowner_decision_needed = false\n{summary}\n[[item]]\nid = \"codecs\"\nrepo = \"{repo}\"\nowner_decision_needed = {owner}\ncrates = [{crates}]\n{summary}"
+            ),
+        );
+    };
+    s.with("services", "[dependencies.codec]\nversion = \"2\"");
+    s.wrong(
+        "nobody asked",
+        &["services/services depends on the external crate codec"],
+    );
+    item("services", true, "\"codec\"");
+    let ran = s.run();
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (
+            0,
+            "OPEN: check-deps: services/services depends on the external crate codec, which waits for the owner (spec/OPEN_WORK.toml: codecs)\nCHECK-DEPS: OK (spec base engine services drivers)\n"
+        )
+    );
+    item("drivers", true, "\"codec\"");
+    let ran = s.run();
+    let both = [
+        "ERROR: check-deps: services/services depends on the external crate codec",
+        "ERROR: check-deps: drivers does not use codec",
+    ];
+    assert!(ran.code == 1 && both.iter().all(|s| ran.out.contains(s)), "{}", ran.out);
+    item("services", false, "\"codec\"");
+    s.wrong("not the owner's to decide", &["the external crate codec"]);
+    item("services", true, "\"codec\", \"gone\"");
+    s.wrong("one that nothing uses", &["services", "gone"]);
+    item("services", true, "\"codec\"");
+    s.with(
+        "services",
+        "[dependencies.codec]\nversion = \"2\"\n[dependencies.other]\nversion = \"2\"",
+    );
+    s.wrong("one more", &["the external crate other"]);
+}

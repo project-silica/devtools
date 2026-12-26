@@ -5,42 +5,57 @@ use crate::json::Json;
 use crate::rules::theirs;
 use crate::sha256;
 use crate::workspace::{Repo, Workspace};
-use crate::{Done, Stop, groups, stop};
+use crate::{Done, Stop, stop};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 
 const LAW: &str = "(not allowed: spec/SPEC.md section 4, Dependencies)";
+const OPEN: &str = "spec/OPEN_WORK.toml";
 const USAGE: &str = "usage: dev check-deps [--group core|products|toolchain]... | [repository]";
 
 struct Repos<'a> {
     crates: Vec<String>,
+    open: Vec<Open>,
     workspace: &'a Workspace,
     dirs: Vec<(&'a Repo, PathBuf)>,
-    tops: Vec<(String, Option<BTreeSet<String>>)>,
+    tops: Vec<Place>,
+}
+
+#[derive(Clone)]
+struct Place {
+    name: String,
+    at: String,
+    top: Option<BTreeSet<String>>,
+}
+
+struct Open {
+    repo: String,
+    name: String,
+    item: String,
 }
 
 pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
     let one = workspace.only(args);
-    let wanted = match one {
-        Some(repo) => vec![repo],
-        None => workspace.of(&groups(args, &[], USAGE)?.1),
-    };
+    let wanted = workspace.asked(args, USAGE)?;
     let real = |(r, d): (_, PathBuf)| Some((r, fs::canonicalize(d).ok()?));
     let dirs: Vec<(&Repo, PathBuf)> = workspace.cloned().filter_map(real).collect();
-    let there = |r: &Repo| Some(top(&dirs.iter().find(|(d, _)| d.name == r.name)?.1));
-    let mut tops: Vec<_> = workspace
-        .manifest
-        .repos
-        .iter()
-        .map(|r| (r.name.clone(), there(r)))
-        .collect();
-    tops.push(("tools".into(), Some(top(&workspace.root.join("tools")))));
-    let crates = allowed_crates(&workspace.root);
+    let place = |r: &Repo| Place {
+        name: r.name.clone(),
+        at: r.place().into(),
+        top: dirs.iter().find(|(d, _)| d.name == r.name).map(|(_, dir)| top(dir)),
+    };
+    let mut tops: Vec<Place> = workspace.manifest.repos.iter().map(place).collect();
+    tops.push(Place {
+        name: "tools".into(),
+        at: "tools".into(),
+        top: Some(top(&workspace.root.join("tools"))),
+    });
     let repos = Repos {
-        crates,
+        crates: allowed_crates(&workspace.root),
+        open: open_crates(&workspace.root),
         workspace: &workspace,
         dirs,
         tops,
@@ -110,45 +125,77 @@ fn allowed_crates(root: &Path) -> Vec<String> {
         .collect()
 }
 
+fn open_crates(root: &Path) -> Vec<Open> {
+    let text = fs::read_to_string(root.join(OPEN)).unwrap_or_default();
+    let items = text.split("[[item]]\n").skip(1);
+    let asked = items.filter(|i| i.lines().any(|l| l == "owner_decision_needed = true"));
+    let crates = |item: &str| {
+        let field = |key| item.lines().find_map(|l| value(l, key)).unwrap_or("?").to_string();
+        let names = item.lines().find_map(|l| l.strip_prefix("crates = [")).unwrap_or("");
+        let open = |name: &str| Open {
+            repo: field("repo"),
+            name: name.into(),
+            item: field("id"),
+        };
+        names.split('"').skip(1).step_by(2).map(open).collect::<Vec<_>>()
+    };
+    asked.flat_map(crates).collect()
+}
+
 fn called<'a>(line: &'a str, repo: &str, top: Option<&BTreeSet<String>>) -> Option<&'a str> {
     let part = |b: u8| b.is_ascii_alphanumeric() || b"_.-".contains(&b);
+    let named = |text: &str| text.ends_with(|c: char| c == '/' || c == '$' || c.is_ascii() && part(c as u8));
     let bytes = line.as_bytes();
+    let mut whole = None;
     for (at, _) in line.match_indices(repo) {
-        let from = at + repo.len();
-        if bytes.get(from) != Some(&b'/') {
-            continue;
-        }
-        let end = from + 1 + bytes[from + 1..].iter().take_while(|b| part(**b)).count();
-        let before = &line[..at];
-        let up = before
+        let (before, from) = (&line[..at], at + repo.len());
+        let above = before
             .strip_suffix('/')
             .map(|b| b.strip_suffix('"').unwrap_or(b))
-            .is_some_and(|b| {
-                b.ends_with("..") || b.ends_with('}') || b.rsplit(|c: char| !part(c as u8)).next().is_some_and(is_root)
-            });
-        let starts = up || !before.ends_with(|c: char| c == '/' || c == '$' || c.is_ascii() && part(c as u8));
+            .unwrap_or("");
+        let (held, word) = above
+            .strip_suffix('}')
+            .unwrap_or(above)
+            .rsplit_once(|c: char| !part(c as u8))
+            .unwrap_or(("", above));
+        let climbs =
+            above.ends_with("..") || is_root(word) && (above.ends_with('}') || line[held.len()..].starts_with('$'));
+        let slash = bytes.get(from) == Some(&b'/');
+        let next = from + usize::from(slash);
+        let end = next + bytes[next..].iter().take_while(|b| part(**b)).count();
+        if end == next && climbs && repo != "tools" {
+            whole = Some(&line[at..from]);
+        }
+        if end == next || !slash {
+            continue;
+        }
+        let up = climbs || is_root(word) || above.ends_with('}');
+        let starts = up || !named(before.strip_suffix("./").unwrap_or(before));
         let first = line[from + 1..end].trim_end_matches('.');
         let there = top.map_or(up && !first.is_empty(), |t| t.contains(first));
         if starts && there && (repo != "tools" || up) {
             return Some(&line[at..from + 1 + first.len()]);
         }
     }
-    None
+    whole
 }
 
-fn linked<'a>(line: &'a str, file: &str) -> Option<(&'a str, &'a str)> {
-    const OURS: &str = "github.com/project-silica/";
-    if file.ends_with(".md") || file.ends_with("Cargo.toml") || file.starts_with(".github/") {
+fn linked<'a>(line: &'a str, file: &str, known: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    const OURS: &str = "project-silica/";
+    if file.ends_with(".md") || file.ends_with("Cargo.toml") {
         return None;
     }
-    let at = line.find(OURS)?;
-    let name = &line[at + OURS.len()..];
-    let end = name
-        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
-        .unwrap_or(name.len());
-    let name = name[..end].trim_end_matches(".git").trim_end_matches('.');
-    let from = at + "github.com/".len();
-    (!name.is_empty()).then(|| (&line[from..at + OURS.len() + name.len()], name))
+    line.match_indices(OURS).find_map(|(at, _)| {
+        let name = &line[at + OURS.len()..];
+        let end = name.find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)));
+        let name = name[..end.unwrap_or(name.len())]
+            .trim_end_matches(".git")
+            .trim_end_matches('.');
+        let before = line[..at].trim_end_matches(['"', '\'', ' ']);
+        let step = |key| file.starts_with(".github/") && before.ends_with(key);
+        let taken = before.ends_with("github.com/") || step("repository:") || step("uses:") && name != ".github";
+        (taken && !name.is_empty() && !known(name)).then(|| &line[at..at + OURS.len() + name.len()])
+    })
 }
 
 pub fn plain(path: &Path) -> PathBuf {
@@ -217,14 +264,14 @@ impl Repos<'_> {
         };
         said.extend(self.calls(repo, dir));
         let root = dir.join("Cargo.toml");
-        let mut manifests = match listed(dir, &repo.owned) {
+        let mut manifests = match listed(dir, &repo.ours()) {
             Ok(files) => files,
             Err(why) => return vec![error(format!("{}: {why}", repo.name))],
         };
         manifests.retain(|f| f.ends_with("Cargo.toml") && !theirs(f));
         let mut manifests: Vec<PathBuf> = manifests.iter().map(|f| dir.join(f)).collect();
         manifests.sort_by_key(|m| *m != root);
-        let mut seen = HashSet::new();
+        let (mut seen, mut used) = (HashSet::new(), HashSet::new());
         for manifest in manifests {
             if seen.contains(&manifest) {
                 continue;
@@ -241,24 +288,36 @@ impl Repos<'_> {
             for package in packages.list("packages") {
                 seen.extend(package.text("manifest_path").map(PathBuf::from));
                 let from = package.text("name").unwrap_or("?");
-                let judged = package.list("dependencies").iter();
-                said.extend(judged.filter_map(|d| self.judge(repo, dir, from, d)).map(error));
+                for dependency in package.list("dependencies") {
+                    said.extend(self.judge(repo, dir, from, dependency).map(error));
+                    said.extend(self.external(repo, from, dependency));
+                    used.extend(dependency.text("name").map(String::from));
+                }
             }
         }
+        let waits = self
+            .open
+            .iter()
+            .filter(|o| o.repo == repo.name && !used.contains(&o.name));
+        let gone = |o: &Open| {
+            format!(
+                "{} does not use {}, which {OPEN} ({}) says it does",
+                o.repo, o.name, o.item
+            )
+        };
+        said.extend(waits.map(gone).map(error));
         said
     }
 
     fn calls(&self, repo: &Repo, dir: &Path) -> Vec<String> {
         let below = self.workspace.manifest.below(&repo.name);
         let known = |name: &str| name == repo.name || below.contains(name) || name == "tools" && below.contains("os");
-        let mut above: Vec<_> = self.tops.iter().filter(|(name, _)| !known(name)).cloned().collect();
+        let mut above: Vec<Place> = self.tops.iter().filter(|p| !known(&p.name)).cloned().collect();
         let own = top(&dir.join("tools"));
-        above
-            .iter_mut()
-            .filter(|(name, _)| name == "tools")
-            .for_each(|(_, top)| top.iter_mut().for_each(|t| t.retain(|t| !own.contains(t))));
+        let tools = above.iter_mut().filter(|p| p.name == "tools");
+        tools.for_each(|p| p.top.iter_mut().for_each(|t| t.retain(|t| !own.contains(t))));
         let mut said = Vec::new();
-        for file in listed(dir, &repo.owned).unwrap_or_default() {
+        for file in listed(dir, &repo.ours()).unwrap_or_default() {
             if theirs(&file) || file.ends_with(".lock") {
                 continue;
             }
@@ -280,8 +339,8 @@ impl Repos<'_> {
                     dependencies = line.contains("dependencies");
                 }
                 let line = if dependencies { judged(line) } else { line.into() };
-                let what = above.iter().find_map(|(name, top)| called(&line, name, top.as_ref()));
-                let what = what.or_else(|| linked(&line, &file).filter(|(_, to)| !known(to)).map(|(all, _)| all));
+                let what = above.iter().find_map(|p| called(&line, &p.at, p.top.as_ref()));
+                let what = what.or_else(|| linked(&line, &file, &known));
                 said.extend(what.map(|what| {
                     error(format!(
                         "{place}:{number} reaches {what}, which {} does not need {LAW}",
@@ -339,6 +398,22 @@ impl Repos<'_> {
         repo.needs.contains(&from.name) && from.publishes.iter().any(|p| p == name)
     }
 
+    fn external(&self, repo: &Repo, package: &str, dependency: &Json) -> Option<String> {
+        let (from, name) = (&repo.name, dependency.text("name").unwrap_or("?"));
+        let source = dependency
+            .text("source")
+            .filter(|_| dependency.text("path").is_none())?;
+        if source.starts_with("git+") || repo.upstream.is_some() || self.crates.iter().any(|c| c == name) {
+            return None;
+        }
+        let what = format!("{from}/{package} depends on the external crate {name}, which");
+        let waits = self.open.iter().find(|o| o.repo == *from && o.name == name);
+        Some(match waits {
+            Some(open) => format!("OPEN: check-deps: {what} waits for the owner ({OPEN}: {})", open.item),
+            None => error(format!("{what} spec/SPEC.md section 4 does not allow")),
+        })
+    }
+
     fn judge(&self, repo: &Repo, dir: &Path, package: &str, dependency: &Json) -> Option<String> {
         let (from, name) = (&repo.name, dependency.text("name").unwrap_or("?"));
         if repo.apart.iter().any(|a| a == name) && dependency.text("path").is_some() {
@@ -360,12 +435,7 @@ impl Repos<'_> {
                 }
             }
         } else {
-            let source = dependency.text("source")?;
-            let Some(url) = source.strip_prefix("git+") else {
-                let vetted = repo.upstream.is_some() || self.crates.iter().any(|c| c == name);
-                let law = "which spec/SPEC.md section 4 does not allow";
-                return (!vetted).then(|| format!("{from}/{package} depends on the external crate {name}, {law}"));
-            };
+            let url = dependency.text("source")?.strip_prefix("git+")?;
             match self.of_url(url) {
                 Some(to) => to,
                 None if repo.upstream.is_some() => return None,

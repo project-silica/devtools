@@ -394,3 +394,50 @@ fn a_repository_is_cloned_where_the_workspace_says() {
         deps.out
     );
 }
+
+#[test]
+fn a_repository_that_offers_no_crate_is_not_fetched_for_another() {
+    let shop = Shop::new("sync-offers");
+    let listed = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let needs = listed.replace(
+        "publishes = [\"later-crate\"]",
+        "publishes = [\"later-crate\"]\nneeds = [\".dot\"]",
+    );
+    let needs = needs.replace("publishes = []", "publishes = []\nneeds = [\"alpha\"]");
+    assert_eq!(needs.matches("needs").count(), 2, "{needs}");
+    shop.b.write("ws/workspace.toml", &needs);
+    shop.right(&["later"]);
+    assert!(!shop.at(".dot").exists(), "nothing of it can be used");
+    assert_eq!(shop.head("alpha"), shop.alpha, "what it needs may offer some");
+    shop.right(&[".dot"]);
+    assert_eq!(shop.head(".dot"), shop.dot);
+}
+
+#[test]
+fn a_module_that_is_missing_is_checked_out_and_one_that_is_there_is_left() {
+    let mut shop = Shop::new("sync-modules");
+    let alpha = shop.b.at("remotes/alpha");
+    git(&alpha, &["submodule", "add", "-q", &shop.url("later"), "parts/later"]);
+    git(&alpha.join("parts/later"), &["checkout", "-q", &shop.later]);
+    git(&alpha, &["submodule", "add", "-q", &shop.url(".dot"), "parts/unwanted"]);
+    shop.alpha = commit(&alpha, "modules");
+    shop.manifest(&shop.dot);
+    let listed = fs::read_to_string(shop.b.at("ws/workspace.toml")).unwrap();
+    let crates = "publishes = [\"alpha-crate\"]\n";
+    let more = format!("{crates}modules = [\"parts/later\"]\n");
+    shop.b.write("ws/workspace.toml", &listed.replace(crates, &more));
+    let url = shop.url("alpha");
+    git(&shop.b.at("ws"), &["clone", "-q", &url, "alpha"]);
+    let module = shop.at("alpha").join("parts/later");
+    assert_eq!(fs::read_dir(&module).unwrap().count(), 0);
+    shop.right(&["alpha"]);
+    assert_eq!(git(&module, &["rev-parse", "HEAD"]), shop.later);
+    assert_eq!(
+        fs::read_dir(shop.at("alpha").join("parts/unwanted")).unwrap().count(),
+        0
+    );
+    commit_file(&module);
+    let moved = git(&module, &["rev-parse", "HEAD"]);
+    shop.right(&["alpha"]);
+    assert_eq!(git(&module, &["rev-parse", "HEAD"]), moved);
+}

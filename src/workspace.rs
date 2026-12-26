@@ -1,5 +1,6 @@
 use crate::files::{entries, name};
-use crate::{Done, sha256, stop};
+use crate::git::quiet;
+use crate::{Done, Stop, groups, sha256, stop};
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "workspace.toml";
 pub const GROUPS: [&str; 3] = ["core", "products", "toolchain"];
 const HOME: &str = "https://github.com/project-silica";
+const NAMED: &str = "*[Ss]ilica*";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Repo {
@@ -105,6 +107,11 @@ impl Repo {
         if self.path.is_empty() { &self.name } else { &self.path }
     }
 
+    pub fn ours(&self) -> Vec<String> {
+        let named = self.upstream.iter().map(|_| NAMED.to_string());
+        named.chain(self.owned.iter().cloned()).collect()
+    }
+
     fn fault(&self) -> Option<String> {
         let name = &self.name;
         if !plain_name(name) {
@@ -118,9 +125,6 @@ impl Repo {
         }
         if !is_commit(&self.commit) {
             return Some(format!("{name} needs one whole commit"));
-        }
-        if self.upstream.is_some() && self.owned.is_empty() {
-            return Some(format!("{name} is a fork and names no files as ours (owned)"));
         }
         if self.upstream.is_none() && !self.owned.is_empty() {
             return Some(format!("{name} is no fork: all its files are ours (owned)"));
@@ -307,6 +311,16 @@ impl Workspace {
         Ok(found)
     }
 
+    pub fn asked(&self, args: &[String], usage: &str) -> Result<Vec<&Repo>, Stop> {
+        if let Some(repo) = self.only(args) {
+            return Ok(vec![repo]);
+        }
+        let groups = groups(args, &[], usage)?.1;
+        let whole = |dir: &Path| quiet(dir, &["config", "--get", "core.sparseCheckout"]).as_deref() != Some("true");
+        let wanted = |(r, dir): &(&Repo, PathBuf)| (groups.is_empty() || groups.contains(&r.group)) && whole(dir);
+        Ok(self.cloned().filter(wanted).map(|(r, _)| r).collect())
+    }
+
     pub fn of(&self, groups: &[String]) -> Vec<&Repo> {
         let wanted = |r: &&Repo| groups.contains(&r.group) || groups.is_empty() && r.group == GROUPS[0];
         self.manifest.repos.iter().filter(wanted).collect()
@@ -366,7 +380,7 @@ pub fn get(args: &[String]) -> Done {
 
 #[cfg(test)]
 mod tests {
-    use super::{Manifest, with_pins};
+    use super::{Manifest, NAMED, with_pins};
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -415,7 +429,6 @@ mod tests {
         refused(&format!("{}{other}", listed("")), "are cloned at one path");
         refused(&listed("needs = [\"a\"\n"), "a list without its end");
         refused(&listed("# why\n"), "no setting");
-        refused(&listed("upstream = \"u\"\n"), "names no files as ours");
         refused(&listed("owned = [\"x\"]\n"), "is no fork");
         refused(&listed("interpreter = [\"../x\"]\n"), "no path inside it");
         refused(&listed("links = [\"src/b\"]\n"), "links src/b");
@@ -424,6 +437,15 @@ mod tests {
         refused(&listed("").replace("core", "mine"), "in no group");
         refused(&listed("").replace("repos.a", "repos.../a"), "no name of a repository");
         refused(&format!("n = \"a\"\nn = \"b\"\n{}", listed("")), "set twice");
+    }
+
+    #[test]
+    fn a_fork_is_ours_where_it_says_so_and_never_whole() {
+        let ours = |rest: &str| Manifest::parse(&listed(rest)).unwrap().repos[0].ours();
+        let fork = "upstream = \"u\"\n";
+        assert_eq!(ours(fork), [NAMED]);
+        assert_eq!(ours(&format!("{fork}owned = [\"x\"]\n")), [NAMED, "x"]);
+        assert!(ours("").is_empty(), "of a repository of ours every file is");
     }
 
     #[test]

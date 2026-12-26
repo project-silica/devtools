@@ -92,7 +92,7 @@ fn one_failure_hides_no_other() {
     );
     shop.fails(&[
         "ERROR: rules: comments: engine/a/src/lib.rs:1",
-        "ERROR: test: engine/a/src/lib.rs has unsafe code",
+        "ERROR: check-unsafe: engine/a/src/lib.rs has unsafe code",
         "ERROR: test: cargo fmt",
         "ERROR: test: cargo clippy",
         "test two ... FAILED",
@@ -180,7 +180,7 @@ fn any_step_that_fails_alone_fails_the_run() {
         (
             "unsafe code",
             format!("{LIB}{raw}"),
-            "ERROR: test: engine/a/src/lib.rs has",
+            "ERROR: check-unsafe: engine/a/src/lib.rs has",
         ),
         ("the format", LIB.replace("    1\n", "  1\n"), "ERROR: test: cargo fmt"),
         (
@@ -253,4 +253,94 @@ fn what_it_depends_on_and_what_its_documents_name_are_part_of_the_test() {
     shop.0.write("ws/services/a.txt", "a\n");
     git(&shop.0.at("ws/services"), &["init", "-q"]);
     shop.fails(&["ERROR: check-deps: engine/a/tests/up.rs:3 "]);
+}
+
+#[test]
+fn a_fork_is_tested_in_the_crates_that_are_ours() {
+    let shop = Shop::new("test-fork");
+    shop.0.lists(&[(
+        "engine",
+        "upstream = \"https://x.invalid/engine\"\nowned = [\"tools\"]\n",
+    )]);
+    let remark = ["/", "/ why\n"].concat();
+    shop.file("a/src/lib.rs", &format!("{remark}pub fn   one( ) {{ panic!() }}\n"));
+    shop.file("README.md", "See [the guide](GUIDE.md).\n");
+    shop.file("tools/list", "\n");
+    let ran = shop.test();
+    let last = ran.out.lines().last().unwrap_or_default();
+    assert!(
+        ran.code == 0 && last.starts_with("TEST: OK (engine: 0 tests, "),
+        "a fork without a crate of ours: {}",
+        ran.out
+    );
+    let lock = |name: &str| format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.0.0\"\n");
+    for (dir, name) in [("tools/c", "c"), ("src/silica/d", "d")] {
+        shop.file(&format!("{dir}/Cargo.toml"), &package(name, "\n[workspace]\n"));
+        shop.file(&format!("{dir}/Cargo.lock"), &lock(name));
+        shop.file(&format!("{dir}/src/lib.rs"), LIB);
+    }
+    shop.passes(2);
+    shop.file("tools/c/src/lib.rs", &LIB.replace("one(), 1", "one(), 2"));
+    shop.fails(&["test is_one ... FAILED", "left: 1"]);
+    shop.file("tools/c/src/lib.rs", &LIB.replace("    1\n", "  1\n"));
+    shop.fails(&["ERROR: test: cargo fmt"]);
+    let raw = ["pub fn raw(p: *const u8) -> u8 { ", "unsafe { *p } }\n"].concat();
+    shop.file("tools/c/src/lib.rs", &format!("{LIB}{raw}"));
+    shop.fails(&["ERROR: check-unsafe: engine/tools/c/src/lib.rs has unsafe code"]);
+    shop.file("tools/c/src/lib.rs", "pub fn one() {}\n");
+    let ran = shop.test();
+    assert!(
+        ran.code == 2 && ran.out.ends_with("ERROR: test: engine/tools/c has no test\n"),
+        "{}",
+        ran.out
+    );
+}
+
+#[test]
+fn a_crate_that_only_silica_builds_is_tested_by_what_stands_beside_it() {
+    let shop = Shop::new("test-library");
+    let elsewhere = "#![no_std]\n\ncompile_error!(\"not for this machine\");\n";
+    shop.file("b/src/lib.rs", elsewhere);
+    shop.file("b/tests/beside.rs", "#[test]\nfn beside() {}\n");
+    shop.fails(&["not for this machine"]);
+    let library = "\n[lib]\ncrate-type = [\"staticlib\"]\ntest = false\n";
+    shop.file("b/Cargo.toml", &package("b", library));
+    shop.passes(2);
+}
+
+#[test]
+fn only_a_fork_may_hold_a_crate_with_nothing_to_run_here() {
+    let shop = Shop::new("test-nothing-here");
+    fs::remove_dir_all(shop.0.at("ws/engine/a")).unwrap();
+    let library = "\n[lib]\ncrate-type = [\"staticlib\"]\ntest = false\n";
+    let elsewhere = "#![no_std]\n\ncompile_error!(\"not for this machine\");\n";
+    shop.file("Cargo.toml", "[workspace]\nmembers = [\"b\"]\nresolver = \"3\"\n");
+    shop.file(
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"b\"\nversion = \"0.0.0\"\n",
+    );
+    shop.file("b/Cargo.toml", &package("b", library));
+    shop.file("b/src/lib.rs", elsewhere);
+    let ran = shop.test();
+    assert!(
+        ran.code == 2 && ran.out.ends_with("ERROR: test: engine has no test\n"),
+        "{}",
+        ran.out
+    );
+    shop.0.lists(&[(
+        "engine",
+        "upstream = \"https://x.invalid/engine\"\nowned = [\"Cargo.toml\"]\n",
+    )]);
+    let alone = package("c", &format!("{library}\n[workspace]\n"));
+    shop.file("silica/c/Cargo.toml", &alone);
+    shop.file(
+        "silica/c/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"c\"\nversion = \"0.0.0\"\n",
+    );
+    shop.file("silica/c/src/lib.rs", elsewhere);
+    let ran = shop.passes(0);
+    let says = "SKIP: test: nothing of engine/silica/c is built for this machine\n";
+    assert!(ran.out.contains(says), "{}", ran.out);
+    shop.file("silica/c/src/lib.rs", &format!("  {elsewhere}"));
+    shop.fails(&["ERROR: test: cargo fmt"]);
 }

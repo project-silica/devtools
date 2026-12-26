@@ -1,13 +1,16 @@
-use crate::git::listed;
-use crate::workspace::Workspace;
+use crate::files::{entries, name};
+use crate::git::{listed, quiet};
+use crate::workspace::{FILE, Workspace};
 use crate::{Done, Stop, groups, stop};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Rust,
     C,
+    Assembly,
+    Ir,
     Shell,
     Toml,
     Cmake,
@@ -51,13 +54,14 @@ fn kind(path: &str, text: &str) -> Reads {
         };
     };
     if extension == "s" {
-        return Reads::Unknown;
+        return Reads::As(Kind::Assembly);
     }
     Reads::As(match extension.to_ascii_lowercase().as_str() {
         "rs" | "idl" => Kind::Rust,
         "gitignore" | "gitattributes" | "gitmodules" | "pins" | "tsv" | "txt" | "pem" | "flags" | "ini" => Kind::Lines,
         "svg" | "html" | "md" | "xml" => Kind::Markup,
-        "c" | "h" | "cc" | "cpp" | "hpp" | "s" | "ld" => Kind::C,
+        "c" | "h" | "cc" | "cpp" | "hpp" | "inc" | "webidl" | "s" | "ld" => Kind::C,
+        "ll" => Kind::Ir,
         "sh" | "bash" | "awk" => Kind::Shell,
         "toml" => Kind::Toml,
         "cmake" => Kind::Cmake,
@@ -155,8 +159,15 @@ fn attribute(b: &[u8], i: usize) -> usize {
     if documents { at.min(b.len()) } else { i + 1 }
 }
 
-fn slashes(text: &str, rust: bool) -> Vec<Range<usize>> {
+fn immediate(b: &[u8], i: usize) -> bool {
+    let before = b[..i].iter().rev().find(|c| !b" \t".contains(c)).unwrap_or(&b'\n');
+    let number = b.get(i + 1).is_some_and(u8::is_ascii_digit);
+    b",[".contains(before) || number && *before != b'\n'
+}
+
+fn slashes(text: &str, kind: Kind) -> Vec<Range<usize>> {
     let b = text.as_bytes();
+    let rust = kind == Kind::Rust;
     let mut found = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -191,6 +202,11 @@ fn slashes(text: &str, rust: bool) -> Vec<Range<usize>> {
                 if end > i + 1 {
                     found.push(i..end);
                 }
+                i = end;
+            }
+            b'#' if kind == Kind::Assembly && !immediate(b, i) => {
+                let end = line_end(b, i);
+                found.push(i..end);
                 i = end;
             }
             b'"' => i = quoted(b, i),
@@ -563,6 +579,23 @@ fn toml(text: &str, single: bool) -> Vec<Range<usize>> {
     found
 }
 
+fn semicolons(text: &str) -> Vec<Range<usize>> {
+    let b = text.as_bytes();
+    let (mut found, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        i = match b[i] {
+            b'"' => text[i + 1..].find('"').map_or(b.len(), |n| i + n + 2),
+            b';' => {
+                let end = line_end(b, i);
+                found.push(i..end);
+                end
+            }
+            _ => i + 1,
+        };
+    }
+    found
+}
+
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
@@ -638,8 +671,8 @@ fn markup(text: &str) -> Vec<Range<usize>> {
 
 fn comments(kind: Kind, text: &str) -> Vec<Range<usize>> {
     match kind {
-        Kind::Rust => slashes(text, true),
-        Kind::C => slashes(text, false),
+        Kind::Rust | Kind::C | Kind::Assembly => slashes(text, kind),
+        Kind::Ir => semicolons(text),
         Kind::Shell => shell(text),
         Kind::Toml => toml(text, true),
         Kind::Cmake => toml(text, false),
@@ -730,35 +763,108 @@ fn is_notice(comment: &str) -> bool {
     words.eq(NOTICE.split(' '))
 }
 
+const MARKS: &str = "/*#; \t";
+
+fn opening(text: &str, found: &[Range<usize>]) -> usize {
+    let line = |r: &Range<usize>| !text[r.clone()].starts_with("/*");
+    let next = |w: &&[Range<usize>]| line(&w[0]) && line(&w[1]) && text[w[0].end..w[1].start] == *"\n";
+    found
+        .first()
+        .map_or(0, |_| 1 + found.windows(2).take_while(next).count())
+}
+
+fn notice(text: &str, found: &[Range<usize>]) -> Vec<String> {
+    let end = opening(text, found).checked_sub(1).map_or(0, |last| found[last].end);
+    let lines = text[..end].lines().map(|l| l.replace(|c: char| c.is_ascii_digit(), ""));
+    let lines = lines.map(|l| l.trim_matches(|c| MARKS.contains(c)).to_string());
+    lines.filter(|l| !l.is_empty()).collect()
+}
+
+fn licensed(root: &Path, file: &str, ours: &[String], said: &[String]) -> bool {
+    let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let upstreams = |path: &PathBuf| {
+        let other = format!("{dir}/{}", name(path));
+        path.is_file() && !ours.iter().any(|o| o == other.trim_start_matches('/'))
+    };
+    let says_so = |path: PathBuf| {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Reads::As(kind) = kind(&name(&path), &text) else {
+            return false;
+        };
+        let theirs = notice(&text, &comments(kind, &text));
+        said.iter().all(|line| theirs.contains(line))
+    };
+    !said.is_empty() && entries(&root.join(dir)).into_iter().filter(upstreams).any(says_so)
+}
+
+const RUNNER: [&str; 4] = ["RUN", "REQUIRES", "UNSUPPORTED", "XFAIL"];
+const MATCHER: [&str; 7] = ["", "-NEXT", "-SAME", "-NOT", "-DAG", "-LABEL", "-EMPTY"];
+
+fn directives(text: &str, found: &mut Vec<Range<usize>>) {
+    let split = |r: &Range<usize>| {
+        text[r.clone()]
+            .trim_start_matches(|c| MARKS.contains(c))
+            .split_once(':')
+    };
+    let runs = found.iter().filter_map(split).filter(|(word, _)| *word == "RUN");
+    let words: Vec<&str> = runs.flat_map(|(_, command)| command.split_whitespace()).collect();
+    if words.is_empty() {
+        return;
+    }
+    let flags = words.iter().filter_map(|w| w.trim_start_matches('-').split_once('='));
+    let named = flags.filter(|(flag, _)| ["check-prefix", "check-prefixes"].contains(flag));
+    let mut prefixes: Vec<&str> = named.flat_map(|(_, names)| names.split(',')).collect();
+    prefixes.push("CHECK");
+    let matcher = |word: &str| {
+        let rest = prefixes.iter().filter_map(|p| word.strip_prefix(p));
+        rest.into_iter().any(|r| MATCHER.contains(&r))
+    };
+    found.retain(|r| !split(r).is_some_and(|(word, _)| RUNNER.contains(&word) || matcher(word)));
+}
+
+fn remarks(root: &Path, file: &str, ours: &[String], kind: Kind, text: &str) -> Vec<Range<usize>> {
+    let mut found = comments(kind, text);
+    directives(text, &mut found);
+    let opens = opening(text, &found);
+    if opens > 0 && (is_notice(&text[..found[opens - 1].end]) || licensed(root, file, ours, &notice(text, &found))) {
+        found.drain(..opens);
+    }
+    found
+}
+
 pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    for name in listed(root, only)? {
-        if rule == Rule::Interpreters && except.contains(&name) {
+    let ours = listed(root, only)?;
+    for name in &ours {
+        if rule == Rule::Interpreters && except.contains(name) {
             continue;
         }
-        if rule == Rule::Interpreters && is_script(&name) {
+        if rule == Rule::Interpreters && is_script(name) {
             said.push(format!("{name}: a script of the banned interpreter"));
             continue;
         }
-        if theirs(&name) {
+        if theirs(name) {
             continue;
         }
-        let path = root.join(&name);
+        let path = root.join(name);
         let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
-        if bytes.iter().take(8000).any(|b| *b == 0) {
+        if bytes.is_empty() || bytes.iter().take(8000).any(|b| *b == 0) {
             continue;
         }
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
-            Err(_) if matches!(kind(&name, ""), Reads::Data) => continue,
+            Err(_) if matches!(kind(name, ""), Reads::Data) => continue,
             Err(_) => {
                 said.push(format!("{name}: is not UTF-8, so no rule can read it"));
                 continue;
             }
         };
-        let mut found = match (rule, kind(&name, &text)) {
+        let found = match (rule, kind(name, &text)) {
             (Rule::Interpreters, _) => mentions(&text),
-            (_, Reads::As(kind)) => comments(kind, &text),
+            (_, Reads::As(kind)) if only.is_empty() => comments(kind, &text),
+            (_, Reads::As(kind)) => remarks(root, name, &ours, kind, &text),
             (_, Reads::Data) => continue,
             (_, Reads::Unknown) => {
                 said.push(format!(
@@ -767,9 +873,6 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
                 continue;
             }
         };
-        if !only.is_empty() {
-            found.retain(|r| r.start != 0 || !is_notice(&text[r.clone()]));
-        }
         if found.is_empty() {
             continue;
         }
@@ -777,7 +880,7 @@ pub fn check(rule: Rule, root: &Path, only: &[String], except: &[String]) -> Res
             std::fs::write(&path, strip(&text, &found)).map_err(|e| format!("{name}: {e}"))?;
             continue;
         }
-        report(&name, &text, &found, &mut said);
+        report(name, &text, &found, &mut said);
     }
     Ok(said)
 }
@@ -790,6 +893,18 @@ impl Rule {
             Rule::Strip => "strip",
         }
     }
+}
+
+fn holds(dir: &Path, path: &str) -> bool {
+    let list = [
+        "ls-files",
+        "--error-unmatch",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    quiet(dir, &[&list[..], &[path]].concat()).is_some()
 }
 
 const USAGE: &str = "usage: dev rules [--strip] [--group core|products|toolchain | repository]...";
@@ -814,10 +929,14 @@ pub fn run(args: &[String]) -> Done {
     let mut clean = true;
     let mut places = Vec::new();
     if wanted("workshop") && workspace.root.join(".git").exists() {
-        places.push(("workshop", workspace.root.clone(), &[][..], &[][..]));
+        places.push(("workshop", workspace.root.clone(), Vec::new(), &[][..]));
     }
     for (repo, dir) in workspace.cloned().filter(|(r, _)| wanted(&r.name)) {
-        places.push((&repo.name, dir, &repo.owned, &repo.interpreter));
+        for gone in repo.owned.iter().filter(|p| !holds(&dir, p)) {
+            println!("ERROR: rules: {} has no {gone}, which {FILE} calls ours", repo.name);
+            clean = false;
+        }
+        places.push((&repo.name, dir, repo.ours(), &repo.interpreter));
     }
     if let Some(gone) = named.iter().find(|n| !places.iter().any(|(p, ..)| p == n)) {
         return stop(format!("{gone} is not cloned"));

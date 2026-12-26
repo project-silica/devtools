@@ -12,8 +12,8 @@ const TABLE: &str = "spec/UNSAFE_MODULES.md";
 pub fn run(args: &[String]) -> Done {
     let workspace = Workspace::find()?;
     let bad = match (args, workspace.only(args)) {
-        ([], _) => everywhere(&workspace),
-        (_, Some(repo)) => references(&workspace, &repo.name, &workspace.dir(repo)),
+        ([], _) => everywhere(&workspace)?,
+        (_, Some(repo)) => references(&workspace, &repo.name, &workspace.dir(repo), &repo.ours()),
         _ => {
             return stop(format!(
                 "{} is not understood here (usage: dev check-docs [repository])",
@@ -29,16 +29,16 @@ pub fn run(args: &[String]) -> Done {
     Ok(())
 }
 
-fn everywhere(workspace: &Workspace) -> Vec<String> {
+fn everywhere(workspace: &Workspace) -> Result<Vec<String>, Stop> {
     let root = &workspace.root;
     let mut bad = unsafe_modules(root);
     bad.extend(unsafe_paths(workspace));
     bad.extend(copied_sources(root));
-    bad.extend(references(workspace, "workshop", root));
-    for (repo, dir) in workspace.cloned().filter(|(r, _)| r.upstream.is_none()) {
-        bad.extend(references(workspace, &repo.name, &dir));
+    bad.extend(references(workspace, "workshop", root, &[]));
+    for repo in workspace.asked(&[], "")? {
+        bad.extend(references(workspace, &repo.name, &workspace.dir(repo), &repo.ours()));
     }
-    bad
+    Ok(bad)
 }
 
 fn elsewhere(workspace: &Workspace, path: &Path) -> bool {
@@ -201,12 +201,12 @@ fn documents_named(line: &str) -> Vec<&str> {
     named
 }
 
-fn references(workspace: &Workspace, repo: &str, dir: &Path) -> Vec<String> {
+fn references(workspace: &Workspace, repo: &str, dir: &Path, ours: &[String]) -> Vec<String> {
     let root = &workspace.root;
     if !dir.join(".git").exists() {
         return Vec::new();
     }
-    let list = match listed(dir, &[]) {
+    let list = match listed(dir, ours) {
         Ok(list) => list,
         Err(why) => return vec![format!("{repo}: git cannot list its files: {why}")],
     };

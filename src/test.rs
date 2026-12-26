@@ -1,8 +1,9 @@
 use crate::cargo::metadata;
-use crate::git::quiet;
+use crate::git::{listed, quiet};
 use crate::json::Json;
+use crate::rules::theirs;
 use crate::workspace::{Repo, Workspace};
-use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_unsafe, rules, stop};
+use crate::{Done, Stop, check_deps, check_docs, check_protocols, check_target_purity, check_unsafe, rules, stop};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,9 +13,11 @@ use std::time::Instant;
 const USAGE: &str = "usage: dev test [repository]";
 
 struct Crates {
+    name: String,
     dir: PathBuf,
     target: PathBuf,
-    hosted: bool,
+    linted: &'static [&'static str],
+    tested: bool,
     again: Vec<(String, String)>,
 }
 
@@ -29,59 +32,34 @@ pub fn run(args: &[String]) -> Done {
         _ => return stop(USAGE),
     };
     let dir = workspace.dir(repo);
-    let manifest = dir.join("Cargo.toml");
-    if !manifest.is_file() {
-        return stop(format!("{} has no Cargo.toml in {}", repo.name, dir.display()));
-    }
-    let all = metadata(&dir, &manifest).ok_or_else(|| format!("cargo cannot read {}", manifest.display()))?;
     let target = match env::var_os("CARGO_TARGET_DIR") {
         Some(target) => env::current_dir().map_err(|e| e.to_string())?.join(target),
         None => workspace.cache(&workspace.out()?, &repo.name).join("target"),
     };
-    let crates = Crates::new(dir, target, &all);
+    let ours = ours(repo, &dir)?;
+    let ours = ours.iter().map(|at| Crates::new(repo, &dir, at, &target));
+    let ours = ours.collect::<Result<Vec<Crates>, String>>()?;
     let began = Instant::now();
     let name = std::slice::from_ref(&repo.name);
-    let mut good = kept(rules::run(name)) & kept(check_deps::run(name));
-    if repo.upstream.is_none() {
-        good &= kept(check_docs::run(name));
-        let bad = check_unsafe::unlisted(&workspace, repo)?;
-        bad.iter().for_each(|b| println!("ERROR: test: {b}"));
-        good &= bad.is_empty();
-    }
-    if published(repo, &crates.dir) {
+    let mut good = kept(rules::run(name)) & kept(check_deps::run(name)) & kept(check_docs::run(name));
+    good &= kept(check_unsafe::run(name)) & kept(check_target_purity::run(name));
+    if published(repo, &dir) {
         good &= kept(check_protocols::run(&[]));
     }
-    good &= crates.cargo("fmt", &["fmt", "--check"], None)?.is_some();
-    let targets: &[&str] = if crates.hosted {
-        &["--all-targets"]
-    } else {
-        &["--lib", "--tests"]
-    };
-    let lint = [&["clippy", "--locked"], targets, &["--", "-D", "warnings"]].concat();
-    good &= crates.cargo("clippy", &lint, None)?.is_some();
-    let mut passed = 0;
-    let mut tests = vec![(vec!["test", "--locked", "--no-fail-fast"], None)];
-    for (name, cpu) in &crates.again {
-        if has(cpu)? {
-            tests.push((
-                vec!["test", "--locked", "--no-fail-fast", "-p", name],
-                Some(cpu.as_str()),
-            ));
-        } else {
-            println!("SKIP: test: {name} for {cpu}: this processor is older");
+    let (mut passed, mut bare) = (0, None);
+    for crates in &ours {
+        match crates.test()? {
+            Some(0) if crates.tested || repo.upstream.is_none() => bare = Some(&crates.name),
+            Some(tests) => passed += tests,
+            None => good = false,
         }
-    }
-    for (test, cpu) in &tests {
-        let said = crates.cargo("test", test, *cpu)?;
-        good &= said.is_some();
-        passed += said.as_deref().map_or(0, count);
     }
     if !good {
         println!("TEST: FAILED ({})", repo.name);
         return Err(Stop::Failed);
     }
-    if passed == 0 {
-        return stop(format!("{} has no test", repo.name));
+    if let Some(bare) = bare {
+        return stop(format!("{bare} has no test"));
     }
     println!(
         "TEST: OK ({}: {passed} tests, {} s)",
@@ -89,6 +67,16 @@ pub fn run(args: &[String]) -> Done {
         began.elapsed().as_secs()
     );
     Ok(())
+}
+
+fn ours(repo: &Repo, dir: &Path) -> Result<Vec<String>, String> {
+    if repo.upstream.is_none() {
+        return Ok(vec![String::new()]);
+    }
+    let files = listed(dir, &repo.ours())?.into_iter().filter(|f| !theirs(f));
+    Ok(files
+        .filter_map(|f| f.strip_suffix("/Cargo.lock").map(String::from))
+        .collect())
 }
 
 fn kept(check: Done) -> bool {
@@ -149,7 +137,14 @@ fn has(cpu: &str) -> Result<bool, Stop> {
 }
 
 impl Crates {
-    fn new(dir: PathBuf, target: PathBuf, all: &Json) -> Crates {
+    fn new(repo: &Repo, root: &Path, at: &str, target: &Path) -> Result<Crates, String> {
+        let name = format!("{}/{at}", repo.name).trim_end_matches('/').to_string();
+        let dir = root.join(at);
+        let manifest = dir.join("Cargo.toml");
+        if !manifest.is_file() {
+            return Err(format!("{name} has no Cargo.toml in {}", dir.display()));
+        }
+        let all = metadata(&dir, &manifest).ok_or_else(|| format!("cargo cannot read {}", manifest.display()))?;
         let names = |key: &str| -> Vec<String> {
             let ids = all.list(key).iter();
             ids.filter_map(|i| word(i).map(String::from)).collect()
@@ -158,22 +153,59 @@ impl Crates {
         let default = default.unwrap_or_else(|| names("workspace_members"));
         let tested = |p: &&Json| p.text("id").is_some_and(|id| default.iter().any(|d| d == id));
         let packages: Vec<&Json> = all.list("packages").iter().filter(tested).collect();
-        let elsewhere = |t: &Json| {
-            let program = t.list("kind").iter().any(|k| word(k) == Some("bin"));
-            program && t.get("test") == Some(&Json::Bool(false))
+        let targets = || packages.iter().flat_map(|p| p.list("targets"));
+        let of = |t: &Json, kinds: &[&str]| t.list("kind").iter().filter_map(word).any(|k| kinds.contains(&k));
+        let untested = |t: &&Json| t.get("test") == Some(&Json::Bool(false));
+        let elsewhere = |kinds: &[&str]| targets().filter(untested).any(|t| of(t, kinds));
+        let linted: &[&str] = if elsewhere(&["lib", "rlib", "staticlib", "cdylib"]) {
+            &["--tests"]
+        } else if elsewhere(&["bin"]) {
+            &["--lib", "--tests"]
+        } else {
+            &["--all-targets"]
         };
-        let hosted = !packages.iter().any(|p| p.list("targets").iter().any(elsewhere));
+        let tested = !targets().all(|t| untested(&t));
         let again = |p: &&Json| {
             let cpu = p.get("metadata")?.get("silica")?.text("test-also-for")?;
             Some((p.text("name")?.to_string(), cpu.to_string()))
         };
         let again = packages.iter().filter_map(again).collect();
-        Crates {
+        Ok(Crates {
+            name,
             dir,
-            target,
-            hosted,
+            target: target.into(),
+            linted,
+            tested,
             again,
+        })
+    }
+
+    fn test(&self) -> Result<Option<usize>, Stop> {
+        let mut good = self.cargo("fmt", &["fmt", "--check"], None)?.is_some();
+        if !self.tested {
+            println!("SKIP: test: nothing of {} is built for this machine", self.name);
+            return Ok(good.then_some(0));
         }
+        let lint = [&["clippy", "--locked"], self.linted, &["--", "-D", "warnings"]].concat();
+        good &= self.cargo("clippy", &lint, None)?.is_some();
+        let mut passed = 0;
+        let mut tests = vec![(vec!["test", "--locked", "--no-fail-fast"], None)];
+        for (name, cpu) in &self.again {
+            if has(cpu)? {
+                tests.push((
+                    vec!["test", "--locked", "--no-fail-fast", "-p", name],
+                    Some(cpu.as_str()),
+                ));
+            } else {
+                println!("SKIP: test: {name} for {cpu}: this processor is older");
+            }
+        }
+        for (test, cpu) in &tests {
+            let said = self.cargo("test", test, *cpu)?;
+            good &= said.is_some();
+            passed += said.as_deref().map_or(0, count);
+        }
+        Ok(good.then_some(passed))
     }
 
     fn cargo(&self, step: &str, args: &[&str], cpu: Option<&str>) -> Result<Option<String>, Stop> {

@@ -296,9 +296,13 @@ fn the_shared_tools_are_oss_and_only_the_names_of_what_was_judged_are_said() {
             .into_iter()
             .collect(),
     );
-    b.write("ws/mid/a.sh", "see absent/thing and ../absent/\n");
+    b.write("ws/mid/a.sh", "see absent/thing, absent/ and ../absentee/\n");
     let ran = b.run(&["check-deps"]);
     assert_eq!(ran.code, 0, "{}", ran.out);
+    for bare in ["cd ../absent\n", "cd ../absent/ && make\n", "cd \"$WS/absent\"\n"] {
+        b.write("ws/mid/a.sh", bare);
+        none(caught(&b.run(&["check-deps"]), "reaches absent").into_iter().collect());
+    }
     b.write("ws/mid/tools/run.sh", "true\n");
     b.write("ws/mid/a.sh", &format!("../{tool}\n"));
     let ran = b.run(&["check-deps"]);
@@ -483,4 +487,29 @@ fn a_file_that_cannot_be_read_is_not_an_empty_one() {
         fs::remove_file(&path).unwrap();
     }
     none(missed);
+}
+
+#[test]
+fn every_kind_of_file_a_fork_holds_is_read() {
+    let shop = Shop::new("attack-fork-kinds");
+    let mut missed = Vec::new();
+    for (file, clean, dirty) in [
+        ("a.inc", "int a = 1;\n", "int a = 1; // x\n"),
+        ("a.webidl", "interface A {};\n", "interface A {}; /* x */\n"),
+        ("a.ll", "@a = global [2 x i8] c\"; \"\n", "@a = global i8 0 ;x\n"),
+        ("a.s", ".text\nmov x0, #1\n", ".text\nnop # x\n"),
+        ("b.s", ".ascii \"// #\"\n", ".text // x\n"),
+    ] {
+        shop.mid(file, clean);
+        shop.holds("rules");
+        shop.mid(file, dirty);
+        missed.extend(caught(&shop.0.run(&["rules"]), &format!("mid/{file}:")));
+        shop.gone(file);
+    }
+    none(missed);
+    for empty in ["a.o", "libc.so", ".keep"] {
+        shop.mid(empty, "");
+        shop.holds("rules");
+        shop.gone(empty);
+    }
 }

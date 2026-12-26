@@ -40,13 +40,17 @@ fn kind(path: &str, text: &str) -> Reads {
     if name == "CMakeLists.txt" {
         return Reads::As(Kind::Cmake);
     }
+    let run = runner(text);
+    if run.as_ref().is_some_and(|run| run.iter().any(|w| SHELLS.contains(w))) {
+        return Reads::As(Kind::Shell);
+    }
     let Some((_, extension)) = name.rsplit_once('.') else {
         let data = LEGAL.iter().any(|l| name.starts_with(l))
             || path.split('/').any(|part| part == "corpus" || part == "bases");
-        return match runner(text) {
-            Some(run) if run.iter().any(|w| SHELLS.contains(w)) => Reads::As(Kind::Shell),
-            None if data => Reads::Data,
-            _ => Reads::Unknown,
+        return if data && run.is_none() {
+            Reads::Data
+        } else {
+            Reads::Unknown
         };
     };
     if extension == "s" {
@@ -64,7 +68,7 @@ fn kind(path: &str, text: &str) -> Reads {
         "toml" => Kind::Toml,
         "cmake" => Kind::Cmake,
         "yml" | "yaml" => Kind::Yaml,
-        data if DATA.contains(&data) => return Reads::Data,
+        data if DATA.contains(&data) && run.is_none() => return Reads::Data,
         _ => return Reads::Unknown,
     })
 }

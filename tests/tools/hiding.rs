@@ -31,6 +31,9 @@ fn a_comment_is_found_wherever_a_file_can_hold_one() {
     let cases = [
         ("a.json", "{\n  // x\n  \"a\": \"//\"\n}\n"),
         ("settings", "# x\nkey value\n"),
+        ("a.txt", "#!/bin/sh\na # x\n"),
+        ("a.bin", "#!/usr/bin/env bash\na # x\n"),
+        ("a.lock", "#!/usr/bin/env -S awk -f\n{ a } # x\n"),
         ("nul.rs", "const A: &str = \"\0\";\nfn a() {} // x\n"),
         ("a.yml", "with:\n  first: |\n    a\n    b # x\n"),
         ("a.sh", "bash <<'E'\n# x\nE\n"),

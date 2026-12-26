@@ -480,3 +480,29 @@ fn a_fork_comes_with_the_commit_of_its_upstream_it_stands_on() {
     let says = "SKIP: sync: cannot fetch 111111111111, the commit fork stands on\n";
     assert!(ran.code == 0 && ran.out.contains(says), "{}", ran.out);
 }
+
+#[test]
+fn a_fork_at_the_branch_that_was_asked_for_needs_no_pin() {
+    let mut b = Bench::new("sync-fork-branch");
+    b.env = rust_homes();
+    b.write(".gitconfig", "[protocol \"file\"]\nallow = always\n");
+    let pin = remote(&b, "fork", None);
+    let from = b.at("remotes/fork");
+    git(&from, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    git(&from, &["checkout", "-qb", "topic"]);
+    b.write("remotes/fork/a.txt", "a\n");
+    let head = commit(&from, "topic");
+    let url = format!("file://{}", from.display());
+    let entry = format!("commit = \"{pin}\"\nurl = \"{url}\"\nupstream = \"https://x.invalid/fork\"\n");
+    b.lists(&[("fork", &entry)]);
+    for way in ["cloned by it", "cloned before"] {
+        let ran = b.run(&["sync", "--branch", "topic", "fork"]);
+        assert_eq!(ran.code, 0, "{way}: {}", ran.out);
+        assert_eq!(git(&b.at("ws/fork"), &["rev-parse", "HEAD"]), head, "{way}");
+    }
+    for asked in [&["sync", "fork"][..], &["sync", "--branch", "other", "fork"]] {
+        let ran = b.run(asked);
+        let says = format!("ERROR: sync: fork lacks pinned commit {pin}\n");
+        assert!(ran.code == 1 && ran.out.contains(&says), "{}", ran.out);
+    }
+}

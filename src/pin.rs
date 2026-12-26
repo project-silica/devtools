@@ -42,7 +42,10 @@ fn changes(dir: &Path) -> Option<String> {
 }
 
 fn unclean(name: &str, dir: &Path) -> Option<String> {
-    if let Some(file) = hidden(dir).first() {
+    let Some(hidden) = hidden(dir) else {
+        return Some(format!("cannot inspect {name}"));
+    };
+    if let Some(file) = hidden.first() {
         return Some(format!("{name}: {file} is hidden from git status"));
     }
     match changes(dir) {

@@ -137,3 +137,31 @@ fn work_put_away_hidden_or_kept_in_a_repository_nobody_lists_is_named() {
         "UNLANDED: stray: is a repository workspace.toml does not list",
     );
 }
+
+#[test]
+fn a_question_git_does_not_answer_is_not_a_no() {
+    let mut b = workshop("landed-broken");
+    let broken = "case \" $* \" in *\" $BROKEN \"*) exit 1 ;; esac\nPATH=${PATH#*:} exec git \"$@\"\n";
+    b.script("bin/git", broken);
+    let path = format!("{}:{}", b.path("bin"), std::env::var("PATH").unwrap());
+    b.env = vec![("PATH".into(), path), ("BROKEN".into(), "nothing".into())];
+    all_landed(&b.run(&["landed"]));
+    let asked = [
+        "symbolic-ref",
+        "refs/heads",
+        "refs/remotes/origin",
+        "worktree",
+        "rev-list",
+        "status",
+        "stash",
+        "ls-files",
+    ];
+    let believed: Vec<&str> = asked
+        .into_iter()
+        .filter(|question| {
+            b.env[1].1 = question.to_string();
+            b.run(&["landed"]).code != 1
+        })
+        .collect();
+    assert!(believed.is_empty(), "taken for a no: {believed:?}");
+}
